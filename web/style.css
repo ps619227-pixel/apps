@@ -1737,3 +1737,39 @@ header {
 .pixel-actions[hidden] {
   display: none;
 }
+
+/* File organiser rows: the file, then its actions underneath. */
+.file-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.file-row > .file {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+}
+.file-row > .file small {
+  margin-left: auto;
+}
+.file-row > span.file {
+  padding: 7px 11px;
+  flex: 1 1 auto;
+}
+.file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 0 6px 33px;
+}
+.file-actions button,
+.file-row > span.file + button {
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.organiser .file-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+}

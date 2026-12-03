@@ -1,270 +1,190 @@
-"""Run the personal studio with Python 3.9+."""
+"""Run the personal studio with Python 3.9+.
+
+Workspace API (all JSON unless noted):
+
+  GET    /api/files                      file list: id, kind, name, rev, updated, size
+  GET    /api/files?trash=1              files in the trash (also have "deleted")
+  GET    /api/files/<id>                 one full document
+  POST   /api/files                      save a batch of documents (list), all or none
+  POST   /api/files/<id>/duplicate       copy a saved document, returns its list entry
+  DELETE /api/files/<id>                 move to the trash
+  DELETE /api/files/<id>?forever=1       delete a trashed file and its versions
+  POST   /api/files/<id>/restore         bring a file back from the trash
+  GET    /api/files/<id>/versions        saved versions, newest first
+  GET    /api/files/<id>/versions/<rev>  the document as it was at that version
+  POST   /api/files/<id>/versions/<rev>/restore   body {"rev": current}: save it again on top
+  POST   /api/blobs                      raw bytes (image or audio), returns {"hash", "type", "size"}
+  GET    /api/blobs/<hash>               the bytes back
+
+Older clients still work: GET /api/workspace returns every document in full,
+and POST /api/workspace is the same as POST /api/files.
+"""
 import argparse
-import re
-import base64
-import struct
+import hashlib
 import json
+import re
 import sqlite3
-from pathlib import Path
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from time import time
-from uuid import UUID
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID, uuid4
+
+from validators import REFERENCES, VALIDATORS, validate_document
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / "data" / "workspace.sqlite3"
 LEGACY_DB = ROOT / "workspace.sqlite3"
 
-
-NODE_TYPES = json.loads((ROOT / "web/nodes.json").read_text())
-
-
-def validate_graph(graph):
-    if not isinstance(graph, dict) or graph.get("version") not in (1, 2) or graph.get("size") not in (16, 32, 48, 64):
-        raise ValueError
-    legacy = graph["version"] == 1
-    if not legacy and graph.get("palette") not in ("Full RGB", "Studio", "ENDESGA 32", "PICO-8"):
-        raise ValueError
-    nodes = graph["nodes"]
-    if not isinstance(nodes, list) or len(nodes) > 96:
-        raise ValueError
-    indexed = {}
-    for node in nodes:
-        key = node["id"]
-        spec = NODE_TYPES[node["type"]]
-        if type(key) is not int or not 1 <= key <= 2**31 or key in indexed:
-            raise ValueError
-        if not all(type(node[k]) is int and 0 <= node[k] <= 2**31 for k in ("x", "y")):
-            raise ValueError
-        ranges = spec.get("params", {})
-        if legacy:
-            if node["type"] == "Gradient":
-                ranges = {}
-            elif node["type"] == "Blend":
-                ranges = {"weight": ranges["weight"]}
-            elif node["type"] == "Colour map":
-                ranges = {k: (0, 0, 15, "") for k in ("base", "detail")}
-        if "legacyTint" in node and (spec["group"] != "Outputs" or type(node["legacyTint"]) is not bool):
-            raise ValueError
-        if not isinstance(node["params"], dict) or node["params"].keys() != ranges.keys():
-            raise ValueError
-        for k, (_, low, high, _) in ranges.items():
-            value = node["params"][k]
-            if low is None:
-                if not isinstance(value, str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", value):
-                    raise ValueError
-            elif isinstance(low, list):
-                if value not in low:
-                    raise ValueError
-            elif type(value) is not int or not low <= value <= high:
-                raise ValueError
-        if not isinstance(node["inputs"], list) or len(node["inputs"]) != len(spec.get("inputs", [])):
-            raise ValueError
-        indexed[key] = node
-    done, visiting = set(), set()
-
-    def visit(key):
-        if key in done:
-            return
-        if key in visiting:
-            raise ValueError
-        visiting.add(key)
-        target = indexed[key]
-        for src in target["inputs"]:
-            if src is None:
-                continue
-            if type(src) is not int or src not in indexed:
-                raise ValueError
-            source_type = indexed[src]["type"]
-            if NODE_TYPES[source_type]["group"] == "Outputs":
-                raise ValueError
-            visit(src)
-        visiting.remove(key)
-        done.add(key)
-
-    for key in indexed:
-        visit(key)
+MAX_REQUEST = 12_000_000
+MAX_BATCH = 8
+KEEP_VERSIONS = 20
+TRASH_DAYS = 30
+BLOB_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif", "audio/wav", "audio/mpeg")
+KIND = re.compile(r"[A-Z][A-Za-z0-9]{0,31}")
+ID = r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
 
 
-def validate_audio(patch):
-    waves = ("sine", "triangle", "sawtooth", "square")
-    if type(patch["bpm"]) is not int or not 40 <= patch["bpm"] <= 240:
-        raise ValueError
-    if not isinstance(patch["voices"], list) or len(patch["voices"]) != 2:
-        raise ValueError
-    for voice in patch["voices"]:
-        if voice["mode"] not in ("Drone", "Pattern", "Mute") or voice["wave"] not in waves or voice["lfoWave"] not in waves:
-            raise ValueError
-        if voice["route"] not in ("Off", "LFO → cutoff", "LFO → pitch", "Other oscillator → cutoff"):
-            raise ValueError
-        for key, lo, hi in (("octave", 1, 5), ("note", 0, 11), ("level", 0, 100),
-                            ("cutoff", 80, 8000), ("resonance", .1, 12), ("depth", 0, 100),
-                            ("rate", .05, 18), ("attack", 3, 600), ("release", 5, 1000)):
-            value = voice[key]
-            if type(value) not in (int, float) or not lo <= value <= hi:
-                raise ValueError
-            if key in ("note", "octave") and type(value) is not int:
-                raise ValueError
-        for key in ("pitchDepth", "cutoffDepth"):
-            if key in voice and (type(voice[key]) not in (int, float) or not 0 <= voice[key] <= 100):
-                raise ValueError
-        steps = voice["steps"]
-        if not isinstance(steps, list) or len(steps) != 8 or not all(type(n) is int and -1 <= n <= 11 for n in steps):
-            raise ValueError
+class Problem(Exception):
+    """A request we refuse, with a message the person can act on."""
 
-    if "graph" in patch:
-        graph = patch["graph"]
-        sources = {kind: {kind+str(i) for i in range(2)} for kind in ("osc", "amp", "lfo", "filter")}
-        allowed = {"output.mixA": sources["amp"], "output.mixB": sources["amp"]}
-        for i in ("0", "1"):
-            allowed.update({"osc"+i+".pitch": sources["lfo"], "filter"+i+".signal": sources["osc"],
-                            "filter"+i+".cutoff": sources["lfo"] | sources["osc"],
-                            "amp"+i+".signal": sources["filter"] | sources["osc"]})
-        if not isinstance(graph["inputs"], dict) or not isinstance(graph["positions"], dict):
-            raise ValueError
-        for dest, src in graph["inputs"].items():
-            if src not in allowed[dest]:
-                raise ValueError
-        ids = set.union(*sources.values()) | {"output"}
-        for key, pos in graph["positions"].items():
-            if key not in ids or not all(type(pos[k]) is int and 0 <= pos[k] <= limit for k, limit in (("x", 644), ("y", 332))):
-                raise ValueError
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
 
 
-def validate_document(d):
-    kind = d["kind"]
-    if not isinstance(d["name"], str) or not d["name"].strip():
-        raise ValueError
-    if kind == "Palette":
-        slots = d.get("slots")
-        if not isinstance(slots, list) or len(slots) != 64 or not all(
-                c is None or isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in slots):
+def connect():
+    db = sqlite3.connect(DB, isolation_level=None, timeout=10)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def setup_database():
+    """Create tables, and upgrade a workspace made by an earlier version."""
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    db = connect()
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, payload TEXT, revision INTEGER, updated REAL)")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(docs)")}
+        for name, kind in (("kind", "TEXT"), ("name", "TEXT"), ("created", "REAL"), ("deleted", "REAL")):
+            if name not in columns:
+                db.execute(f"ALTER TABLE docs ADD COLUMN {name} {kind}")
+        for row in db.execute("SELECT id, payload, updated FROM docs WHERE kind IS NULL").fetchall():
+            doc = json.loads(row["payload"])
+            db.execute("UPDATE docs SET kind=?, name=?, created=? WHERE id=?",
+                       (doc.get("kind"), doc.get("name"), row["updated"], row["id"]))
+        db.execute("CREATE TABLE IF NOT EXISTS revisions(id TEXT, revision INTEGER, payload TEXT, saved REAL,"
+                   " PRIMARY KEY(id, revision))")
+        db.execute("INSERT OR IGNORE INTO revisions SELECT id, revision, payload, updated FROM docs")
+        db.execute("CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, type TEXT, data BLOB, created REAL)")
+        cutoff = time() - TRASH_DAYS * 86400
+        old = [row["id"] for row in db.execute("SELECT id FROM docs WHERE deleted < ?", (cutoff,))]
+        for doc_id in old:
+            db.execute("DELETE FROM revisions WHERE id=?", (doc_id,))
+            db.execute("DELETE FROM docs WHERE id=?", (doc_id,))
+        db.execute("COMMIT")
+    finally:
+        db.close()
+
+
+def entry(row):
+    """The file-list entry for a docs row."""
+    item = {"id": row["id"], "kind": row["kind"], "name": row["name"], "rev": row["revision"],
+            "updated": row["updated"], "size": row["size"]}
+    if row["deleted"]:
+        item["deleted"] = row["deleted"]
+    return item
+
+
+LIST_COLUMNS = "id, kind, name, revision, updated, deleted, length(payload) AS size"
+
+
+def check_envelope(d):
+    if not isinstance(d, dict):
+        raise Problem("Each document must be a JSON object.")
+    try:
+        if str(UUID(d.get("id"))) != d["id"]:
             raise ValueError
-        return
-    if kind == "Model":
-        if type(d.get("divisions")) is not int or d["divisions"] not in (1, 10, 16) or not isinstance(d.get("parts"), list):
-            raise ValueError
-        for part in d["parts"]:
-            vertices, pixels = part["vertices"], part["pixels"]
-            if not isinstance(vertices, list) or len(vertices) != 8 or not isinstance(pixels, dict):
-                raise ValueError
-            for point in vertices:
-                if not isinstance(point, list) or len(point) != 3 or not all(type(n) in (float, int) and abs(n) <= 1e12 for n in point):
-                    raise ValueError
-            for key, colour in pixels.items():
-                if not re.fullmatch(r"0|[1-9][0-9]{0,3}", key) or int(key) >= 6144 or type(colour) is not int or not 0 <= colour < 32:
-                    raise ValueError
-        return
-    if kind == "Audio":
-        validate_audio(d["patch"])
-        return
-    if kind == "Voxel":
-        cubes = d.get("cubes")
-        if not isinstance(cubes, dict) or len(cubes) > 4096:
-            raise ValueError
-        for cell, colour in cubes.items():
-            if not re.fullmatch(r"0|[1-9][0-9]{0,3}", cell) or int(cell) >= 4096:
-                raise ValueError
-            if type(colour) is not int or not 0 <= colour < 32:
-                raise ValueError
-        return
-    if kind == "CAD":
-        if not isinstance(d.get("shapes"), list):
-            raise ValueError
-        for shape in d["shapes"]:
-            keys = {"Line": ("x2", "y2"), "Dimension": ("x2", "y2"),
-                    "Circle": ("r",), "Rectangle": ("w", "h")}[shape["type"]]
-            if not all(type(shape[k]) in (int, float) and 0 <= shape[k] <= 297 for k in ("x", "y", *keys)):
-                raise ValueError
-            x, y = shape["x"], shape["y"]
-            if keys == ("r",):
-                r = shape["r"]
-                fits = 0 < r <= min(x, y, 297-x, 210-y) + 1e-8
-            elif keys == ("w", "h"):
-                fits = 0 < shape["w"] <= 297-x+1e-8 and 0 < shape["h"] <= 210-y+1e-8
-            else:
-                fits = y <= 210 and shape["y2"] <= 210 and (x, y) != (shape["x2"], shape["y2"])
-            if not fits:
-                raise ValueError
-        return
-    if kind == "Spreadsheet":
-        sheets = d.get("sheets")
-        if not isinstance(sheets, list) or len(sheets) != 2 or type(d.get("highlightNegatives")) is not bool:
-            raise ValueError
-        fills = d.get("fills", [{}, {}])
-        if not isinstance(fills, list) or len(fills) != 2:
-            raise ValueError
-        for tab in fills:
-            if not isinstance(tab, dict) or any(
-                    not re.fullmatch(r"[A-H](?:[1-9]|1[0-9]|2[0-4])", cell)
-                    or colour not in ("gold", "blue", "green", "rose") for cell, colour in tab.items()):
-                raise ValueError
-        for sheet in sheets:
-            if not isinstance(sheet, dict) or len(sheet) > 192:
-                raise ValueError
-            for address, value in sheet.items():
-                if not re.fullmatch(r"[A-H](?:[1-9]|1[0-9]|2[0-4])", address):
-                    raise ValueError
-                if not isinstance(value, str) or len(value) > 512:
-                    raise ValueError
-        return
-    if kind in ("Markdown", "Code"):
-        if not isinstance(d.get("source"), str):
-            raise ValueError
-        return
-    if kind == "Material":
-        validate_graph(d["graph"])
-        return
-    limit = 1280 if kind in ("Photo", "Vector") else 256
-    w, h = d["w"], d["h"]
-    if not all(type(n) is int and 1 <= n <= limit for n in (w, h)):
-        raise ValueError
-    if kind == "Photo":
-        image = d["image"]
-        if image == "":
-            return
-        prefix = "data:image/png;base64,"
-        if not isinstance(image, str) or not image.startswith(prefix):
-            raise ValueError
-        raw = base64.b64decode(image[len(prefix):], validate=True)
-        if raw[:8] != bytes.fromhex("89504e470d0a1a0a") or raw[12:16] != b"IHDR" or raw[16:24] != struct.pack(">II", w, h):
-            raise ValueError
-    elif kind == "Vector":
-        if not isinstance(d["shapes"], list):
-            raise ValueError
-        for shape in d["shapes"]:
-            if shape["type"] not in ("Rectangle", "Ellipse") or not re.fullmatch(r"#[0-9a-fA-F]{6}", shape["fill"]):
-                raise ValueError
-            if not all(type(shape[k]) in (int, float) and -100000 <= shape[k] <= 100000 for k in ("x","y","w","h")):
-                raise ValueError
-            if min(shape["w"], shape["h"]) <= 0:
-                raise ValueError
-    elif kind in ("Pixel", "Map"):
-        limit = 256
-        if kind == "Pixel" and "palette" in d:
-            colours = d["palette"]
-            if not isinstance(colours, list) or not 1 <= len(colours) <= 256 or not all(
-                    isinstance(c, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", c) for c in colours):
-                raise ValueError
-            limit = len(colours)
-        layers = [d["cells"]]
-        if kind == "Map":
-            overlays = d.get("overlays", [])
-            solids = d.get("solidTiles", [])
-            if not isinstance(overlays, list) or len(overlays) > 2:
-                raise ValueError
-            if not isinstance(solids, list) or len(solids) > 256 or not all(type(i) is int and 0 <= i < 256 for i in solids):
-                raise ValueError
-            layers.extend(overlays)
-        for layer in layers:
-            if not isinstance(layer, list) or len(layer) != w*h or not all(type(c) is int and -1 <= c < limit for c in layer):
-                raise ValueError
-    else:
-        raise ValueError
+    except (ValueError, TypeError, AttributeError):
+        raise Problem("The document id is not a valid UUID.")
+    kind = d.get("kind")
+    if not isinstance(kind, str) or not KIND.fullmatch(kind):
+        raise Problem("The document kind must be a short name such as Pixel or Notes.")
+    name = d.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > 120:
+        raise Problem("Give the file a name of up to 120 characters.")
+    if type(d.get("rev")) is not int or d["rev"] < 0:
+        raise Problem("The document has no valid revision number.")
+    check = VALIDATORS.get(kind)
+    if check:
+        try:
+            check(d)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            raise Problem(f"This {kind} file has data the {kind} app does not expect, so it was not saved.")
+
+
+def check_references(db, d):
+    for field, kind in REFERENCES.get(d["kind"], {}).items():
+        row = db.execute("SELECT kind, deleted FROM docs WHERE id=?", (d.get(field),)).fetchone()
+        if not row or row["kind"] != kind or row["deleted"]:
+            raise Problem(f"Save the {kind} file this {d['kind']} uses first.")
+
+
+def write(db, doc_id, payload, revision, kind, name, now):
+    db.execute("INSERT INTO docs(id, payload, revision, updated, kind, name, created, deleted)"
+               " VALUES (?,?,?,?,?,?,?,NULL)"
+               " ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, revision=excluded.revision,"
+               " updated=excluded.updated, kind=excluded.kind, name=excluded.name",
+               (doc_id, payload, revision, now, kind, name, now))
+    db.execute("INSERT OR REPLACE INTO revisions VALUES (?,?,?,?)", (doc_id, revision, payload, now))
+    db.execute("DELETE FROM revisions WHERE id=? AND revision <= ?", (doc_id, revision - KEEP_VERSIONS))
+
+
+def save_batch(docs):
+    if not isinstance(docs, list) or not 1 <= len(docs) <= MAX_BATCH:
+        raise Problem(f"Save between 1 and {MAX_BATCH} documents at a time.")
+    for d in docs:
+        check_envelope(d)
+    db = connect()
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        now, result = time(), {}
+        # Write first, then check references, so a map and its new sheet can arrive together.
+        for d in docs:
+            row = db.execute("SELECT revision, deleted FROM docs WHERE id=?", (d["id"],)).fetchone()
+            if row and row["deleted"]:
+                raise Problem(f"“{d['name']}” was moved to the trash on another device. "
+                              "Restore it from Files, or save a copy.", 410)
+            if (row["revision"] if row else 0) != d["rev"]:
+                raise Problem(f"“{d['name']}” was saved on another device since you opened it.", 409)
+            write(db, d["id"], json.dumps(d), d["rev"] + 1, d["kind"], d["name"].strip(), now)
+            result[d["id"]] = d["rev"] + 1
+        for d in docs:
+            check_references(db, d)
+        db.execute("COMMIT")
+        return result
+    finally:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        db.close()
 
 
 class Handler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript",
+                      ".js": "text/javascript", ".wasm": "application/wasm",
+                      ".webmanifest": "application/manifest+json"}
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT / "web"), **kwargs)
+
+    def end_headers(self):
+        # App code is checked on every load (cheap 304s on the LAN); bundled
+        # libraries change rarely, so the iPad keeps them for a week.
+        if not self.path.startswith("/api/"):
+            vendor = self.path.startswith("/vendor/")
+            self.send_header("Cache-Control", "max-age=604800" if vendor else "no-cache")
+        super().end_headers()
 
     def reply(self, value, status=200):
         body = json.dumps(value).encode()
@@ -275,51 +195,222 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
-        if self.path != "/api/workspace":
+    def body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 < length <= MAX_REQUEST:
+            raise Problem("The request is empty or larger than 12 MB.", 413)
+        return self.rfile.read(length)
+
+    def json_body(self):
+        if self.headers.get_content_type() != "application/json":
+            raise Problem("Expected JSON.", 415)
+        try:
+            return json.loads(self.body())
+        except ValueError:
+            raise Problem("The request is not valid JSON.")
+
+    def route(self, method):
+        url = urlsplit(self.path)
+        path, query = url.path, parse_qs(url.query)
+        for pattern, handler in ROUTES[method]:
+            match = re.fullmatch(pattern, path)
+            if match:
+                try:
+                    return handler(self, query, *match.groups())
+                except Problem as problem:
+                    return self.reply(str(problem), problem.status)
+                except sqlite3.Error:
+                    return self.reply("Workspace unavailable. Your draft is still open.", 503)
+        if method == "GET" and not path.startswith("/api/"):
             return super().do_GET()
-        with sqlite3.connect(DB) as db:
-            rows = db.execute("SELECT payload, revision FROM docs ORDER BY updated DESC")
-            self.reply([dict(json.loads(raw), rev=rev) for raw, rev in rows])
+        return self.reply("Unknown endpoint", 404)
+
+    def do_GET(self):
+        self.route("GET")
 
     def do_POST(self):
-        if self.path not in ("/api/workspace", "/api/material/import"):
-            return self.reply("Unknown endpoint", 404)
-        if self.headers.get_content_type() != "application/json":
-            return self.reply("Expected JSON", 415)
+        self.route("POST")
+
+    def do_DELETE(self):
+        self.route("DELETE")
+
+    # --- handlers ---------------------------------------------------------
+
+    def list_files(self, query):
+        trash = query.get("trash") == ["1"]
+        with closing(connect()) as db:
+            rows = db.execute(f"SELECT {LIST_COLUMNS} FROM docs WHERE deleted IS {'NOT ' if trash else ''}NULL"
+                              " ORDER BY updated DESC").fetchall()
+        self.reply([entry(row) for row in rows])
+
+    def get_file(self, query, doc_id):
+        with closing(connect()) as db:
+            row = db.execute("SELECT payload, revision, deleted FROM docs WHERE id=?", (doc_id,)).fetchone()
+        if not row:
+            raise Problem("That file is not in the workspace.", 404)
+        doc = dict(json.loads(row["payload"]), rev=row["revision"])
+        if row["deleted"]:
+            doc["deleted"] = row["deleted"]
+        self.reply(doc)
+
+    def save_files(self, query):
+        self.reply(save_batch(self.json_body()))
+
+    def duplicate(self, query, doc_id):
+        with closing(connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT payload, kind, name FROM docs WHERE id=?", (doc_id,)).fetchone()
+            if not row:
+                raise Problem("That file is not in the workspace.", 404)
+            copy_id, now = str(uuid4()), time()
+            name = (row["name"] + " copy")[:120]
+            doc = dict(json.loads(row["payload"]), id=copy_id, name=name, rev=0)
+            write(db, copy_id, json.dumps(doc), 1, row["kind"], name, now)
+            db.execute("COMMIT")
+            new = db.execute(f"SELECT {LIST_COLUMNS} FROM docs WHERE id=?", (copy_id,)).fetchone()
+        self.reply(entry(new))
+
+    def delete(self, query, doc_id):
+        with closing(connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT kind, deleted FROM docs WHERE id=?", (doc_id,)).fetchone()
+            if not row:
+                raise Problem("That file is not in the workspace.", 404)
+            if query.get("forever") == ["1"]:
+                if not row["deleted"]:
+                    raise Problem("Move the file to the trash before deleting it for good.", 409)
+                db.execute("DELETE FROM revisions WHERE id=?", (doc_id,))
+                db.execute("DELETE FROM docs WHERE id=?", (doc_id,))
+            else:
+                for kind, fields in REFERENCES.items():
+                    for field, target in fields.items():
+                        if target != row["kind"]:
+                            continue
+                        for user in db.execute("SELECT name, payload FROM docs WHERE kind=? AND deleted IS NULL",
+                                               (kind,)):
+                            if json.loads(user["payload"]).get(field) == doc_id:
+                                raise Problem(f"“{user['name']}” uses this file. "
+                                              f"Delete that {kind.lower()} or give it a different {target} file first.", 409)
+                db.execute("UPDATE docs SET deleted=? WHERE id=?", (time(), doc_id))
+            db.execute("COMMIT")
+        self.reply({"ok": True})
+
+    def restore(self, query, doc_id):
+        with closing(connect()) as db:
+            changed = db.execute("UPDATE docs SET deleted=NULL WHERE id=? AND deleted IS NOT NULL",
+                                 (doc_id,)).rowcount
+        if not changed:
+            raise Problem("That file is not in the trash.", 404)
+        self.reply({"ok": True})
+
+    def versions(self, query, doc_id):
+        with closing(connect()) as db:
+            rows = db.execute("SELECT revision, saved, length(payload) AS size, payload FROM revisions"
+                              " WHERE id=? ORDER BY revision DESC", (doc_id,)).fetchall()
+        if not rows:
+            raise Problem("That file has no saved versions.", 404)
+        self.reply([{"rev": r["revision"], "saved": r["saved"], "size": r["size"],
+                     "name": json.loads(r["payload"]).get("name")} for r in rows])
+
+    def version(self, query, doc_id, rev):
+        with closing(connect()) as db:
+            row = db.execute("SELECT payload FROM revisions WHERE id=? AND revision=?", (doc_id, int(rev))).fetchone()
+        if not row:
+            raise Problem("That version is no longer kept.", 404)
+        self.reply(dict(json.loads(row["payload"]), rev=int(rev)))
+
+    def restore_version(self, query, doc_id, rev):
+        current = self.json_body().get("rev")
+        with closing(connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT revision FROM docs WHERE id=?", (doc_id,)).fetchone()
+            old = db.execute("SELECT payload FROM revisions WHERE id=? AND revision=?", (doc_id, int(rev))).fetchone()
+            if not row or not old:
+                raise Problem("That version is no longer kept.", 404)
+            if row["revision"] != current:
+                raise Problem("The file was saved again since you opened its versions.", 409)
+            doc = json.loads(old["payload"])
+            new_rev = row["revision"] + 1
+            doc["rev"] = row["revision"]
+            write(db, doc_id, json.dumps(doc), new_rev, doc["kind"], doc["name"], time())
+            db.execute("COMMIT")
+        self.reply({"rev": new_rev})
+
+    def save_blob(self, query):
+        kind = self.headers.get_content_type()
+        if kind not in BLOB_TYPES:
+            raise Problem("Upload a PNG, JPEG, WebP, GIF, WAV or MP3 file.", 415)
+        data = self.body()
+        digest = hashlib.sha256(data).hexdigest()
+        with closing(connect()) as db:
+            db.execute("INSERT OR IGNORE INTO blobs VALUES (?,?,?,?)", (digest, kind, data, time()))
+        self.reply({"hash": digest, "type": kind, "size": len(data)})
+
+    def get_blob(self, query, digest):
+        with closing(connect()) as db:
+            row = db.execute("SELECT type, data FROM blobs WHERE hash=?", (digest,)).fetchone()
+        if not row:
+            raise Problem("That file is not in the workspace.", 404)
+        self.send_response(200)
+        self.send_header("Content-Type", row["type"])
+        self.send_header("Content-Length", str(len(row["data"])))
+        self.send_header("Cache-Control", "max-age=31536000, immutable")
+        self.end_headers()
+        self.wfile.write(row["data"])
+
+    def all_documents(self, query):
+        with closing(connect()) as db:
+            rows = db.execute("SELECT payload, revision FROM docs WHERE deleted IS NULL ORDER BY updated DESC")
+            self.reply([dict(json.loads(r["payload"]), rev=r["revision"]) for r in rows])
+
+    def import_material(self, query):
+        doc = self.json_body()
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= 12_000_000:
-                return self.reply("Invalid request size", 413)
-            docs = json.loads(self.rfile.read(length))
-            if self.path == "/api/material/import":
-                if docs["kind"] != "Material":
-                    raise ValueError
-                validate_document(docs)
-                return self.reply({k: docs[k] for k in ("kind", "name", "graph")})
-            if not isinstance(docs, list) or not 1 <= len(docs) <= 2:
+            if doc["kind"] != "Material":
                 raise ValueError
-            with sqlite3.connect(DB) as db:
-                db.execute("BEGIN IMMEDIATE")
-                for d in docs:
-                    UUID(d["id"])
-                    validate_document(d)
-                    if d["kind"] == "Map":
-                        sheet = db.execute("SELECT payload FROM docs WHERE id=?", (d["sheet"],)).fetchone()
-                        if not sheet or json.loads(sheet[0])["kind"] != "Pixel":
-                            raise ValueError
-                    row = db.execute("SELECT revision FROM docs WHERE id=?", (d["id"],)).fetchone()
-                    if (row[0] if row else 0) != d["rev"]:
-                        raise FileExistsError
-                    db.execute("INSERT OR REPLACE INTO docs VALUES (?,?,?,?)",
-                               (d["id"], json.dumps(d), d["rev"]+1, time()))
-            self.reply({d["id"]: d["rev"]+1 for d in docs})
-        except FileExistsError:
-            self.reply("A newer save exists. Download your draft before refreshing.", 409)
-        except (ValueError, TypeError, KeyError, AttributeError):
-            self.reply("Invalid document", 400)
-        except sqlite3.Error:
-            self.reply("Workspace unavailable. Your draft is still open.", 503)
+            validate_document(doc)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            raise Problem("Could not open this material graph. Use a Fieldwork .material.json file.")
+        self.reply({k: doc[k] for k in ("kind", "name", "graph")})
+
+
+class closing:
+    """Close a connection when the block ends, rolling back anything unfinished."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def __enter__(self):
+        return self.db
+
+    def __exit__(self, *exc):
+        if self.db.in_transaction:
+            self.db.execute("ROLLBACK")
+        self.db.close()
+
+
+ROUTES = {
+    "GET": [
+        (r"/api/files", Handler.list_files),
+        (rf"/api/files/{ID}", Handler.get_file),
+        (rf"/api/files/{ID}/versions", Handler.versions),
+        (rf"/api/files/{ID}/versions/(\d+)", Handler.version),
+        (r"/api/blobs/([0-9a-f]{64})", Handler.get_blob),
+        (r"/api/workspace", Handler.all_documents),
+    ],
+    "POST": [
+        (r"/api/files", Handler.save_files),
+        (r"/api/workspace", Handler.save_files),
+        (rf"/api/files/{ID}/duplicate", Handler.duplicate),
+        (rf"/api/files/{ID}/restore", Handler.restore),
+        (rf"/api/files/{ID}/versions/(\d+)/restore", Handler.restore_version),
+        (r"/api/blobs", Handler.save_blob),
+        (r"/api/material/import", Handler.import_material),
+    ],
+    "DELETE": [
+        (rf"/api/files/{ID}", Handler.delete),
+    ],
+}
 
 
 if __name__ == "__main__":
@@ -336,10 +427,8 @@ if __name__ == "__main__":
         DB.parent.mkdir(parents=True, exist_ok=True)
         LEGACY_DB.rename(DB)
         print(f"Moved workspace to {DB}", flush=True)
-    DB.parent.mkdir(parents=True, exist_ok=True)
+    setup_database()
     print(f"Workspace: {DB}", flush=True)
-    with sqlite3.connect(DB) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, payload TEXT, revision INTEGER, updated REAL)")
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Studio running at http://{args.host}:{args.port}", flush=True)
     server.serve_forever()

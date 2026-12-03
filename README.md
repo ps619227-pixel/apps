@@ -28,9 +28,39 @@ Open http://YOUR-MAC-IP:8000 on the iPad, substituting the Mac's Wi-Fi IP addres
 
 ## Prototype scope
 
-Starter Pixel sheets are 64 × 32 pixels with a fixed 16-colour palette. Maps have 16 × 12 cells and use the tile size of the selected sheet. Both editors support undo per stroke. Device-local Continue remembers the last opened file. Switch apps freely inside one tab. Save before closing or refreshing. Browser drafts and undo history last for the session.
+Starter Pixel sheets are 64 × 32 pixels with a fixed 16-colour palette. Maps have 16 × 12 cells and use the tile size of the selected sheet. Both editors support undo per stroke. Device-local Continue remembers the last opened file. Switch apps freely inside one tab. Unsaved changes are kept on this device as drafts (see below); undo history lasts for the session.
 
-Workspace files live in data/workspace.sqlite3 (an older workspace.sqlite3 beside server.py is moved there on the next start). Use `--db PATH` to choose another file. To back up the workspace, stop the server and copy that file. The data/ folder is not tracked by git. Starting from another folder or device with a separate server creates a separate workspace. PNG import, variable canvas sizes, gestures for pan and zoom, and offline recovery are future work.
+Workspace files live in data/workspace.sqlite3 (an older workspace.sqlite3 beside server.py is moved there on the next start). Use `--db PATH` to choose another file. To back up the workspace, stop the server and copy that file. The data/ folder is not tracked by git. Starting from another folder or device with a separate server creates a separate workspace. PNG import, variable canvas sizes and gestures for pan and zoom are future work.
+
+## Unsaved work, trash and history
+
+Edits are copied to this browser's storage (IndexedDB) a couple of seconds after each change and when the tab is hidden, so a refresh, a closed tab or a dropped connection loses nothing. On the next start the studio reopens them and says how many it recovered. Drafts belong to one device; Save sends the file to the workspace and clears its draft. Untouched new files are not drafted.
+
+Saving checks that nobody saved the same file from another device since you opened it. If someone did, or the file was moved to the trash, Save offers to keep your version as a separate copy instead of overwriting.
+
+Files → organise lists every file with Duplicate, Versions, Discard changes and Delete. Delete moves a file to the trash, where it can be restored or deleted for good; trashed files are removed after 30 days. The server keeps the last 20 saved versions of each file, and Versions restores any of them. A Pixel sheet that a map uses cannot be deleted until the map uses another sheet.
+
+## Home-screen app
+
+The studio can be added to a home screen (Safari → Share → Add to Home Screen on iPad) and opens without browser bars. When served over https or from localhost it also works offline: app files are refreshed whenever the server is reachable, bundled libraries such as Pyodide are cached the first time they are used, and workspace files always come from the server. Over plain http on the LAN the iPad gets the home-screen icon but not offline use; serve it through https (for example Tailscale or Caddy) for that.
+
+## For developers
+
+Each app is described by a manifest in web/apps/ (see web/apps/README.md); the shell in studio.js builds the launcher, menus and file handling from them. Adding an app means adding a manifest and its editor module; the server accepts any document kind, and validators.py adds stricter checks for kinds that need them. The workspace API (web/workspace.js on the client) is:
+
+| Method and path | Purpose |
+| --- | --- |
+| GET /api/files (`?trash=1`) | File list, metadata only |
+| GET /api/files/ID | One full document |
+| POST /api/files | Save up to 8 documents together, each checked against its revision |
+| POST /api/files/ID/duplicate | Copy a saved file |
+| DELETE /api/files/ID (`?forever=1`) | Move to the trash, or delete a trashed file for good |
+| POST /api/files/ID/restore | Take a file out of the trash |
+| GET /api/files/ID/versions(/REV) | Saved versions, or one of them |
+| POST /api/files/ID/versions/REV/restore | Make an old version current |
+| POST /api/blobs, GET /api/blobs/HASH | Store and fetch images and audio by content hash |
+
+Run `npm test` and `npm run test:server` for the tests and `npm run format` before committing.
 
 ## Pencil and Material
 
@@ -109,3 +139,15 @@ Open Palette for an 8 × 8 colour grid. Select a square, choose a colour or ente
 In Pixel, Sheet palette includes Studio, ENDESGA 32, PICO-8 and nonempty workspace palettes. Applying one copies its colours into the sheet and maps existing pixels to the nearest RGB swatch. Undo restores the previous palette and pixels.
 
 Choose Select and drag a rectangle. Drag inside to move it, or choose Copy, then Paste… and tap the destination. Copies work across Pixel sheets within this tab. Transparent source pixels leave the destination visible. Choose Text, type in the toolbar, choose a swatch and tap to stamp the original bitmap font.
+
+## Other apps to add
+Whiteboard
+Canban
+Worksheet generator (With openrouter LLM)
+Slidev (genertor and LLM integration)
+Strudel app (with presets and tools)
+Cozy notes
+Little Man computer
+Font tool
+Calculator (with graphing, and binary)
+Flow chart - mermaid drawing tool

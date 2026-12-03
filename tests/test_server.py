@@ -33,8 +33,7 @@ class WorkspaceApi(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         server.DB = Path(self.tmp.name) / "test.sqlite3"
-        with sqlite3.connect(server.DB) as db:
-            db.execute("CREATE TABLE docs(id TEXT PRIMARY KEY, payload TEXT, revision INTEGER, updated REAL)")
+        server.setup_database()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -44,18 +43,22 @@ class WorkspaceApi(unittest.TestCase):
         self.httpd.server_close()
         self.tmp.cleanup()
 
-    def post(self, docs):
-        request = urllib.request.Request(self.base + "/api/workspace", data=json.dumps(docs).encode(),
-                                         headers={"Content-Type": "application/json"}, method="POST")
+    def call(self, method, path, body=None, content_type="application/json"):
+        data = None if body is None else body if isinstance(body, bytes) else json.dumps(body).encode()
+        request = urllib.request.Request(self.base + path, data=data, method=method,
+                                         headers={"Content-Type": content_type})
         try:
             with urllib.request.urlopen(request) as response:
-                return response.status, json.load(response)
+                raw = response.read()
+                return response.status, json.loads(raw) if "json" in response.headers["Content-Type"] else raw
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
-    def listing(self):
-        with urllib.request.urlopen(self.base + "/api/workspace") as response:
-            return json.load(response)
+    def post(self, docs, path="/api/files"):
+        return self.call("POST", path, docs)
+
+    def listing(self, trash=False):
+        return self.call("GET", "/api/files" + ("?trash=1" if trash else ""))[1]
 
     def test_save_then_list(self):
         doc = markdown()
@@ -72,7 +75,7 @@ class WorkspaceApi(unittest.TestCase):
         self.assertEqual(self.listing()[0]["name"], "Second")
 
     def test_invalid_documents_are_rejected(self):
-        for bad in (dict(markdown(), name="  "), dict(markdown(), kind="Unknown"),
+        for bad in (dict(markdown(), name="  "), dict(markdown(), kind="not a kind!"),
                     dict(pixel(), cells=[0, 0, 0]), dict(markdown(), id="not-a-uuid")):
             self.assertEqual(self.post([bad])[0], 400, bad)
         self.assertEqual(self.listing(), [])
@@ -90,12 +93,106 @@ class WorkspaceApi(unittest.TestCase):
         self.assertEqual(self.post([good, bad])[0], 400)
         self.assertEqual(self.listing(), [])
 
+    def test_old_clients_still_save_and_load(self):
+        doc = markdown()
+        self.assertEqual(self.post([doc], "/api/workspace")[0], 200)
+        [full] = self.call("GET", "/api/workspace")[1]
+        self.assertEqual(full["source"], "# Hi")
+
+    def test_a_new_app_saves_without_a_validator(self):
+        board = {"id": str(uuid.uuid4()), "kind": "Kanban", "name": "Game jam", "rev": 0,
+                 "columns": [{"title": "To do", "cards": []}]}
+        self.assertEqual(self.post([board])[0], 200)
+        status, doc = self.call("GET", f"/api/files/{board['id']}")
+        self.assertEqual((status, doc["columns"][0]["title"], doc["rev"]), (200, "To do", 1))
+
+    def test_list_is_metadata_only(self):
+        doc = markdown()
+        self.post([doc])
+        [item] = self.listing()
+        self.assertEqual(set(item), {"id", "kind", "name", "rev", "updated", "size"})
+        self.assertEqual(self.call("GET", f"/api/files/{uuid.uuid4()}")[0], 404)
+
+    def test_trash_restore_and_delete_forever(self):
+        doc = markdown()
+        self.post([doc])
+        path = f"/api/files/{doc['id']}"
+        self.assertEqual(self.call("DELETE", path + "?forever=1")[0], 409)
+        self.assertEqual(self.call("DELETE", path)[0], 200)
+        self.assertEqual(self.listing(), [])
+        self.assertEqual([f["id"] for f in self.listing(trash=True)], [doc["id"]])
+        self.assertEqual(self.post([dict(doc, rev=1)])[0], 410)
+        self.assertEqual(self.call("POST", path + "/restore", {})[0], 200)
+        self.assertEqual(len(self.listing()), 1)
+        self.call("DELETE", path)
+        self.assertEqual(self.call("DELETE", path + "?forever=1")[0], 200)
+        self.assertEqual(self.listing(trash=True), [])
+        self.assertEqual(self.call("GET", path + "/versions")[0], 404)
+
+    def test_a_sheet_used_by_a_map_cannot_be_trashed(self):
+        sheet = pixel()
+        tile_map = {"id": str(uuid.uuid4()), "kind": "Map", "name": "Level", "w": 2, "h": 1,
+                    "cells": [0, -1], "sheet": sheet["id"], "rev": 0}
+        self.post([sheet, tile_map])
+        status, message = self.call("DELETE", f"/api/files/{sheet['id']}")
+        self.assertEqual(status, 409)
+        self.assertIn("Level", message)
+
+    def test_duplicate(self):
+        doc = markdown("Plan")
+        self.post([doc])
+        status, copy = self.call("POST", f"/api/files/{doc['id']}/duplicate", {})
+        self.assertEqual((status, copy["name"], copy["rev"]), (200, "Plan copy", 1))
+        self.assertNotEqual(copy["id"], doc["id"])
+        self.assertEqual(self.call("GET", f"/api/files/{copy['id']}")[1]["source"], "# Hi")
+
+    def test_versions_are_kept_and_restorable(self):
+        doc = markdown("v1")
+        self.post([doc])
+        for rev in range(1, 25):
+            self.post([dict(doc, rev=rev, name=f"v{rev + 1}")])
+        path = f"/api/files/{doc['id']}/versions"
+        versions = self.call("GET", path)[1]
+        self.assertEqual(len(versions), server.KEEP_VERSIONS)
+        self.assertEqual(versions[0], {**versions[0], "rev": 25, "name": "v25"})
+        self.assertEqual(self.call("GET", path + "/20")[1]["name"], "v20")
+        self.assertEqual(self.call("POST", path + "/20/restore", {"rev": 3})[0], 409)
+        self.assertEqual(self.call("POST", path + "/20/restore", {"rev": 25}), (200, {"rev": 26}))
+        self.assertEqual(self.listing()[0]["name"], "v20")
+        self.assertEqual(self.call("GET", path + "/1")[0], 404)
+
+    def test_blobs_round_trip_and_deduplicate(self):
+        png = b"\x89PNG\r\n\x1a\nfake image"
+        status, first = self.call("POST", "/api/blobs", png, "image/png")
+        self.assertEqual((status, first["size"]), (200, len(png)))
+        self.assertEqual(self.call("POST", "/api/blobs", png, "image/png")[1]["hash"], first["hash"])
+        self.assertEqual(self.call("GET", f"/api/blobs/{first['hash']}"), (200, png))
+        self.assertEqual(self.call("POST", "/api/blobs", b"x", "text/html")[0], 415)
+
+
+class Upgrade(unittest.TestCase):
+    def test_a_version_1_workspace_is_upgraded_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.DB = Path(tmp) / "old.sqlite3"
+            doc = markdown("Kept")
+            with sqlite3.connect(server.DB) as db:
+                db.execute("CREATE TABLE docs(id TEXT PRIMARY KEY, payload TEXT, revision INTEGER, updated REAL)")
+                db.execute("INSERT INTO docs VALUES (?,?,?,?)", (doc["id"], json.dumps(doc), 3, 100.0))
+            server.setup_database()
+            server.setup_database()  # running twice is harmless
+            db = server.connect()
+            row = db.execute("SELECT kind, name, revision FROM docs").fetchone()
+            self.assertEqual(tuple(row), ("Markdown", "Kept", 3))
+            self.assertEqual(db.execute("SELECT revision FROM revisions").fetchall()[0][0], 3)
+            db.close()
+
 
 class DatabaseLocation(unittest.TestCase):
     def test_old_workspace_moves_to_data_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             shutil.copy(ROOT / "server.py", tmp)
+            shutil.copy(ROOT / "validators.py", tmp)
             (tmp / "web").mkdir()
             shutil.copy(ROOT / "web" / "nodes.json", tmp / "web")
             with sqlite3.connect(tmp / "workspace.sqlite3") as db:
