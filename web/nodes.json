@@ -1,0 +1,57 @@
+{
+  "Stripes": {
+    "group": "Generators",
+    "params": { "width": [4, 1, 32, "Stripe width (px)"], "gap": [4, 1, 32, "Gap (px)"] }
+  },
+  "Checker": { "group": "Generators", "params": { "check": [4, 1, 32, "Check size (px)"] } },
+  "Brick": { "group": "Generators" },
+  "Weave": { "group": "Generators" },
+  "Gradient": {
+    "group": "Generators",
+    "params": {
+      "start": ["#000000", null, null, "Start colour"],
+      "end": ["#ffffff", null, null, "End colour"]
+    }
+  },
+  "Seeded noise": {
+    "group": "Generators",
+    "params": { "seed": [1, 0, 65535, "Seed"], "amount": [8, 0, 100, "Noise (%)"] }
+  },
+  "Perlin": {
+    "group": "Generators",
+    "params": { "seed": [1, 0, 65535, "Seed"], "frequency": [4, 1, 12, "Cells across"] }
+  },
+  "Voronoi": {
+    "group": "Generators",
+    "params": { "seed": [1, 0, 65535, "Seed"], "frequency": [4, 1, 12, "Cells across"] }
+  },
+  "Combine masks": { "group": "Processing", "inputs": ["A", "B"] },
+  "Blend": {
+    "group": "Processing",
+    "inputs": ["A", "B"],
+    "params": {
+      "weight": [50, 0, 100, "Blend (%)"],
+      "mode": ["Normal", ["Normal", "Multiply", "Screen", "Difference"], null, "Operation"]
+    }
+  },
+  "Rotate": {
+    "group": "Processing",
+    "inputs": ["Input"],
+    "params": { "turns": [0, 0, 3, "Quarter-turns"] }
+  },
+  "Invert": { "group": "Processing", "inputs": ["Input"] },
+  "Colour map": {
+    "group": "Processing",
+    "inputs": ["Mask"],
+    "params": {
+      "base": ["#946945", null, null, "Base colour"],
+      "detail": ["#e8deaa", null, null, "Detail colour"]
+    }
+  },
+  "Texture": { "group": "Outputs", "inputs": ["Input"] },
+  "Variations": { "group": "Outputs", "inputs": ["Input"] },
+  "Solid colour": {
+    "group": "Generators",
+    "params": { "colour": ["#e4a672", null, null, "Colour"] }
+  }
+}

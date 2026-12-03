@@ -1,0 +1,6 @@
+web/vendor/
+OLD_APPS/
+data/
+node_modules/
+*.md
+package-lock.json

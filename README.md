@@ -1,0 +1,111 @@
+# Fieldwork Studio
+
+A personal Pixel and Map workspace. Requires Python 3.9 or later. All browser assets are included.
+
+## Run on your computer
+
+Open a terminal in the folder containing server.py and run:
+
+    python3 server.py
+
+Open http://127.0.0.1:8000 in your browser. Stop the server with Ctrl+C.
+
+## Try on iPad
+
+On a trusted private Wi-Fi network, start the server on the Mac with:
+
+    python3 server.py --host 0.0.0.0
+
+Open http://YOUR-MAC-IP:8000 on the iPad, substituting the Mac's Wi-Fi IP address (System Settings → Wi-Fi → Details → TCP/IP). Keep the Mac awake and allow incoming connections if macOS prompts. Everyone who can reach this port shares the same workspace. This prototype is intended for private use.
+
+## First test
+
+1. Open Pixel. The first sheet has eight example tiles. Pick a colour and draw on the grass tile at the top left. To draw from scratch, choose New.
+2. Open Map in the top bar. Select that grass tile and stamp it several times.
+3. Choose Edit tileset, change the grass and return to Map. All the placements should show the edit. The tileset picker shows LIVE* while the sheet has unsaved changes.
+4. Rename the map using its title. Choose Save and confirm the linked tileset save. Open Home on the other device (refresh an already-open tab after saving any drafts) and choose the map under Workspace files.
+5. Download in Map exports JSON. Download in Pixel exports its sheet as PNG. Keep them together using the tileset filename in the JSON. Cells are row-major, with -1 for empty and zero-based tile indices across the sheet.
+
+## Prototype scope
+
+Starter Pixel sheets are 64 × 32 pixels with a fixed 16-colour palette. Maps have 16 × 12 cells and use the tile size of the selected sheet. Both editors support undo per stroke. Device-local Continue remembers the last opened file. Switch apps freely inside one tab. Save before closing or refreshing. Browser drafts and undo history last for the session.
+
+Workspace files live in data/workspace.sqlite3 (an older workspace.sqlite3 beside server.py is moved there on the next start). Use `--db PATH` to choose another file. To back up the workspace, stop the server and copy that file. The data/ folder is not tracked by git. Starting from another folder or device with a separate server creates a separate workspace. PNG import, variable canvas sizes, gestures for pan and zoom, and offline recovery are future work.
+
+## Pencil and Material
+
+Pixel and Map accept pen and mouse strokes by default. The Finger draws checkbox enables canvas drawing with touch on this browser and applies to both editors. Fingers can always operate the controls.
+
+The first Material opens with a connected example. New starts an empty graph. Tap the background or + Nodes to see Generators, Processing and Outputs. Tap a palette item or drag it onto the board. Tap an output socket and then a compatible input socket, or choose the source in the receiving node’s inspector. Select a node to edit, move or remove it. Use the − and + controls for numeric properties.
+
+Texture produces one tile. Variations produces a 2 × 2 sheet. Generators with a seed vary it across the four tiles. Select either connected output and choose Create Pixel sheet for an editable copy.
+
+Name the material and choose Save project to store the graph in the server workspace. Load lists workspace files and preserves open drafts. Export graph downloads a .material.json file. Load → Upload material graph opens a local copy as a new unsaved material. After updating, restart server.py so the new server can save and import material graphs.
+
+## Photo and Vector
+
+Photo opens a transparent 640 × 480 canvas. Import a PNG, JPEG or WebP from the Properties panel, annotate with Brush or Eraser, rotate the image and export PNG. Imports fit within 1280 pixels on the longest edge. The workspace saves the edited bitmap.
+
+Vector starts with a transparent 640 × 480 artboard. Drag to create a rectangle or ellipse. Use Move to select and reposition a shape, then change its fill or delete it. SVG export preserves individual shapes. Both editors use the same Pencil and finger setting as Pixel and Map.
+
+After installing this update, restart the Python server in the existing project folder to enable saving the new document types.
+
+Pixel now includes sized square and round brushes, flood fill and a colour picker. In Material, Stripes generates a 64 × 64 sheet containing four seeded 32 × 32 tiles. Stripe width, gap, noise and colours control the result. In Vector, select Move to resize with corner handles. Duplicate, Forward and Backward act on the selected shape.
+
+Material generators include adjustable Checker, linear Gradient, periodic Perlin noise and Voronoi distance. Use field seed and cell count to vary noise. Rotate accepts any image and turns each tile independently. Gradient has two colour stops. To tint Voronoi, connect it to Blend input A and a Solid colour to input B. Choose Multiply at 100%. Normal, Screen and Difference also accept two coloured branches.
+
+Click the graph background to choose Full RGB, Studio, ENDESGA 32 or PICO-8. Colour map uses image brightness to look up a shade between its endpoints. In palette mode, Colour map and the final output snap to the selected swatches. Other processing nodes retain floating-point RGB between operations. Download PNG on the output preserves the rendered colours. Create Pixel sheet carries the palette into Pixel and Map. RGB images with more than 256 distinct colours can be downloaded as PNG or converted by choosing a material palette.
+
+ENDESGA 32 by ENDESGA and PICO-8 by Lexaloffle are bundled from the [Lospec ENDESGA 32](https://lospec.com/palette-list/endesga-32) and [PICO-8](https://lospec.com/palette-list/pico-8) listings.
+
+ Pixel's inspector has mirror and grid-spacing controls. In Vector, New offers artboard sizes including 64 × 64.
+
+## Markdown
+
+Open Markdown on the home screen to try the workshop note. Choose New for a blank document. Split shows your source and its rendered preview together. Write and Preview use the full editor width. Fenced code blocks accept language names such as python, javascript and sql. The theme button changes both panes.
+
+Choose Print in any view to print the rendered document or use the print dialog’s PDF option. Save project stores the editable source in the shared workspace. Load can also import a local .md, .markdown or .txt file as a draft. Export .md downloads the source.
+
+## Map layers and collision
+
+Map starts with one base layer. Use **+ Layer** in the tileset inspector to add up to two overlays. Stamps and the eraser affect the selected layer. The canvas draws the base first and the top overlay last. Select a numbered tile and tick **is solid** to mark every use of that ID in this map. Exported JSON includes ordered layer arrays and a list of solid tile IDs. The original `cells` array describes the base layer. Empty cells use -1.
+
+## Spreadsheet
+
+Open Spreadsheet to try the supplies budget, or choose New for two blank tabs. Tap a cell to edit its value or formula. Enter moves down and Tab moves across. Enter `=SUM(B2:B3)` to total a range, or `=Sheet1!B4*2` to use the first tab’s total on the second. Save project keeps both sheets and their formulas together. Export tab CSV downloads the current tab’s values.
+
+Select a cell and choose a fill colour to mark it. Enter a formula range and choose **Insert sum** or **Insert average** to write the formula into the selected cell. AVERAGE counts numeric cells including zero and skips blanks and text in ranges. Colours are stored per tab. CSV exports the calculated values.
+
+## Code
+
+Open Code for an editable Python demonstration. Use Text size for classroom projection. Guides marks every four indentation columns. Block also shades the block at the cursor. Tap a name in the right panel to mark matching identifiers, or use Names to hide the panel.
+
+Run loads the bundled Pyodide runtime in a browser worker. Each run starts fresh. For an input() demo, expand Console and enter one answer per line before running. Stop ends the worker. Python scripts can use the bundled standard library. Save project keeps editable source in the workspace. Load accepts .py files and Export .py downloads the current script.
+
+## CAD
+
+Open Mounting plate, or choose New for a blank A4 landscape sheet. Drag a line, rectangle or circle with the mouse or Pencil. Select an outline to change its exact measurements or drag it to a new position. Dimension marks the distance between its two endpoints. Its endpoints can be edited independently of nearby geometry. Save project keeps the drawing editable. Export SVG uses millimetres and omits the editor grid.
+
+## Voxel
+
+Open Voxel to edit Orchard apple or choose New for a blank 16 × 16 × 16 model. With Add active, tap the floor or a face to attach a cube. Turn the view to reach the other sides. Paint changes an entire cube, Pick samples its colour and Erase removes it. Save project keeps an editable workspace copy. Export VOX downloads a voxel model with its palette.
+
+## Audio
+
+Play Dusk signal to hear a sustained bass drone on Voice A and an eight-step melody on Voice B. Open either voice to edit its oscillator, low-pass filter and envelope. Tap a piano-roll cell to place a note and tap it again for a rest. New starts with two empty patterns. Choose Drone to hear a sustained note immediately during playback.
+
+Select a module to see its controls and input selectors. Tap a source’s right socket and then a destination’s left socket to replace that input. Choose Disconnected in the inspector to remove a cable. Solid cables carry sound and dashed cables carry modulation. For example, connect LFO A to both Cutoff CV on Filter A and Pitch CV on Oscillator B, then adjust the two depth controls independently. Connect an oscillator straight to an amplifier to bypass its filter. Drag blocks to rearrange the board. A muted voice can still supply its oscillator as a modulation source. Stop or switch apps to silence the patch. Save project stores the settings and both patterns. Export WAV renders two repeats with a short fade at the end.
+
+## Model
+
+Open Model for a one-metre cube. New starts an empty mesh. Use + Cube to add another part. Pick Object, Vertex, Edge or Face, tap the model, then drag a coloured gizmo handle. Move snaps to the selected grid subdivision, and Rotate uses the inspector’s angle increment. Drag the background to orbit, use Pan to move the camera, or choose Top, Front or Side for orthographic alignment. Frame model brings all parts into view.
+
+Choose a swatch to paint pixels directly on the surface with a mouse or Pencil. The UV panel shows the selected cube’s six 32 × 32 face tiles. Each cube keeps its own atlas when reshaped, so stretching a face also stretches its painted pixels. Save project retains the editable geometry and paint. Export GLB downloads a textured model.
+
+## Palette explorer and Pixel selections
+
+Open Palette for an 8 × 8 colour grid. Select a square, choose a colour or enter a hex code, and press Set colour. Drag a swatch to move it or swap two colours. Move to… also works by tapping a destination. To build a ramp, place two colours in one row or column, select the first, choose Fill ramp to…, then tap the second. The intervening squares receive evenly spaced RGB steps. Save project keeps the arrangement. Export HEX lists the occupied squares in reading order.
+
+In Pixel, Sheet palette includes Studio, ENDESGA 32, PICO-8 and nonempty workspace palettes. Applying one copies its colours into the sheet and maps existing pixels to the nearest RGB swatch. Undo restores the previous palette and pixels.
+
+Choose Select and drag a rectangle. Drag inside to move it, or choose Copy, then Paste… and tap the destination. Copies work across Pixel sheets within this tab. Transparent source pixels leave the destination visible. Choose Text, type in the toolbar, choose a swatch and tap to stamp the original bitmap font.
