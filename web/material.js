@@ -44,7 +44,7 @@ export function showMaterial(main, doc, send, notice) {
     pending = false,
     revision = 0;
   const results = new Map();
-  main.innerHTML = `<div class="documentbar"><input id="name" aria-label="Material name" maxlength="80"><small class="render-status" role="status"></small><span class="badge" id="state"></span><button class="node-library">+ Nodes</button></div>
+  main.innerHTML = `<div class="options material-bar"><button class="node-library">+ Nodes</button><small class="render-status options-end" role="status"></small></div>
     <div class="materialdesk node-desk"><div class="graph-scroll"><div class="graph-board freegraph" aria-label="Material nodes"><svg class="graph-wires" aria-hidden="true"></svg></div></div>
     <section class="recipe"><h4 class="node-heading"></h4><div class="node-fields"></div></section></div>`;
   const q = s => main.querySelector(s),
@@ -55,15 +55,7 @@ export function showMaterial(main, doc, send, notice) {
   const label = n => n.type + ' · ' + n.id;
   function dirty() {
     doc.dirty = true;
-    q('#state').textContent = 'Unsaved';
   }
-  q('#state').textContent = doc.dirty ? 'Unsaved' : 'Saved';
-  q('#name').value = doc.name;
-  q('#name').onchange = e => {
-    doc.name = e.target.value.trim() || doc.name;
-    e.target.value = doc.name;
-    dirty();
-  };
   function choose(id) {
     cable = null;
     selected = id;

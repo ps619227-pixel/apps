@@ -1,15 +1,16 @@
 // Pixel (indexed sprite sheets) and Map (tile maps that use a Pixel sheet).
 // Both share one grid editor; Map reads its tiles live from the open sheet.
 import { selectionTools } from '../pixel-selection.js';
-import { colourMap } from '../palette.js';
 import { stampText } from '../pixel-font.js';
-import { palettes } from '../material-colours.js';
 import { dab, flood } from '../pixeltools.js';
 import { bindDrawingInput } from '../input.js';
+import { fingerDraws } from '../kit/settings.js';
+import { paletteMenu } from '../kit/palette.js';
 import { deskMarkup } from '../desk.js';
 import { artwork, palette, starter } from '../art.js';
 import * as workspace from '../workspace.js';
 import { download } from './util.js';
+import { fitted } from '../kit/thumbnail.js';
 
 const escape = s =>
   String(s).replace(
@@ -17,7 +18,7 @@ const escape = s =>
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
 
-const history = new WeakMap(); // doc -> undo stack
+const history = new WeakMap(); // doc -> { undo: [], redo: [] }
 const editingLayers = new WeakMap(); // map doc -> layer index being painted
 const pixelClip = { value: null };
 let colour = 1,
@@ -25,8 +26,55 @@ let colour = 1,
   tool = 'Draw',
   cur = null; // { doc, px, ctx, main }
 
-const badge = d => (d.dirty ? 'LIVE*' : 'LIVE');
+const badge = d => (d.dirty ? 'unsaved changes' : 'saved');
 const $ = s => cur.main.querySelector(s);
+
+// --- undo and redo -----------------------------------------------------------
+// Entries are a Pixel sheet's cells (an array), a sheet's palette and cells, or
+// one map layer's cells.
+function stacks(d) {
+  let h = history.get(d);
+  if (!h) history.set(d, (h = { undo: [], redo: [] }));
+  return h;
+}
+function pushUndo(d, entry) {
+  const h = stacks(d);
+  h.undo.push(entry);
+  if (h.undo.length > 40) h.undo.shift();
+  h.redo.length = 0;
+}
+function capture(d, entry) {
+  if (Array.isArray(entry)) return d.cells.slice();
+  if ('layer' in entry) return { layer: entry.layer, cells: mapLayers(d)[entry.layer].slice() };
+  return { palette: d.palette, cells: d.cells.slice() };
+}
+/** Put an entry back. Returns true when the whole editor must be drawn again. */
+function restore(d, entry) {
+  d.dirty = true;
+  if (Array.isArray(entry)) {
+    d.cells = entry;
+    return false;
+  }
+  if ('layer' in entry) {
+    if (entry.layer === 0) d.cells = entry.cells;
+    else d.overlays[entry.layer - 1] = entry.cells;
+    editingLayers.set(d, entry.layer);
+    return true;
+  }
+  d.cells = entry.cells;
+  if (entry.palette) d.palette = entry.palette;
+  else delete d.palette;
+  return true;
+}
+function step(from, to) {
+  const d = cur.doc,
+    h = stacks(d),
+    entry = h[from].pop();
+  if (!entry) return;
+  h[to].push(capture(d, entry));
+  if (restore(d, entry) || !cur.px) editor();
+  else paint();
+}
 
 export function tileCount(sheet) {
   const size = sheet.tileSize || 16;
@@ -51,6 +99,29 @@ function mapLayers(doc) {
 const pixelSheets = () =>
   [...workspace.docs.values()].filter(v => v.kind === 'Pixel' && tileCount(v) > 0);
 
+/** Draw a map's layers with its tileset onto a 2D context at one pixel per tile pixel. */
+function drawMap(d, ctx) {
+  const s = workspace.docs.get(d.sheet),
+    img = raster(s),
+    ts = s.tileSize || 16,
+    cols = Math.floor(s.w / ts);
+  for (const layer of mapLayers(d))
+    layer.forEach((v, i) => {
+      if (v >= 0)
+        ctx.drawImage(
+          img,
+          (v % cols) * ts,
+          Math.floor(v / cols) * ts,
+          ts,
+          ts,
+          (i % d.w) * ts,
+          Math.floor(i / d.w) * ts,
+          ts,
+          ts,
+        );
+    });
+}
+
 function paint() {
   const d = cur.doc,
     cv = $('.edit'),
@@ -58,29 +129,18 @@ function paint() {
   ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.imageSmoothingEnabled = false;
   if (cur.px) ctx.drawImage(raster(d), 0, 0);
-  else {
-    const s = workspace.docs.get(d.sheet),
-      img = raster(s),
-      ts = s.tileSize || 16,
-      cols = Math.floor(s.w / ts);
-    for (const layer of mapLayers(d))
-      layer.forEach((v, i) => {
-        if (v >= 0)
-          ctx.drawImage(
-            img,
-            (v % cols) * ts,
-            Math.floor(v / cols) * ts,
-            ts,
-            ts,
-            (i % d.w) * ts,
-            Math.floor(i / d.w) * ts,
-            ts,
-            ts,
-          );
-      });
-  }
-  $('#state').textContent = badge(d);
-  $('#undo').disabled = !history.get(d)?.length;
+  else drawMap(d, ctx);
+}
+
+function mapThumbnail(d) {
+  const s = workspace.docs.get(d.sheet);
+  if (!s) return null;
+  const ts = s.tileSize || 16,
+    c = document.createElement('canvas');
+  c.width = d.w * ts;
+  c.height = d.h * ts;
+  drawMap(d, c.getContext('2d'));
+  return fitted(c, { pixelated: true, background: '#2a2a2a', margin: 0 });
 }
 
 function newGridFile(kind, ctx) {
@@ -155,7 +215,6 @@ function editor() {
   const { doc: d, px, ctx, main } = cur,
     ts = (px ? d : workspace.docs.get(d.sheet)).tileSize || 16,
     scale = px ? 1 : ts,
-    view = px ? 'Pixel' : 'Map',
     notice = ctx.notice;
   const layer = editingLayers.get(d) || 0;
   const drawing = px ? d : { w: d.w, h: d.h, cells: mapLayers(d)[layer] };
@@ -164,41 +223,19 @@ function editor() {
     const shown = document.body.classList.toggle('showpanels');
     e.currentTarget.setAttribute('aria-expanded', String(shown));
   };
-  const grid = $('#grid'),
-    surface = $('.surface');
-  grid.checked = localStorage['grid' + view] !== 'off';
+  const surface = $('.surface');
+  ctx.viewport?.($('.stage'), surface);
   surface.style.setProperty('--cols', px ? d.w / ts : d.w);
   surface.style.setProperty('--rows', px ? d.h / ts : d.h);
-  function showGrid() {
-    surface.classList.toggle('showgrid', grid.checked);
-  }
-  grid.onchange = () => {
-    localStorage['grid' + view] = grid.checked ? 'on' : 'off';
-    showGrid();
-  };
-  showGrid();
-  $('#name').value = d.name;
-  $('#name').onchange = e => {
-    d.name = e.target.value.trim() || d.name;
-    e.target.value = d.name;
-    d.dirty = true;
-    paint();
-  };
   const cv = $('.edit');
   cv.width = d.w * scale;
   cv.height = d.h * scale;
   surface.style.setProperty('--aspect', cv.width / cv.height);
-  const pushUndo = entry => {
-    const stack = history.get(d) || [];
-    stack.push(entry);
-    if (stack.length > 40) stack.shift();
-    history.set(d, stack);
-  };
   function commitPixels(edit) {
     const before = d.cells.slice();
     edit();
     if (before.some((v, i) => v !== d.cells[i])) {
-      pushUndo(before);
+      pushUndo(d, before);
       d.dirty = true;
       paint();
     }
@@ -268,33 +305,20 @@ function editor() {
           .join('') +
         '</select></label>',
     );
-    const menu = document.createElement('select'),
-      label = document.createElement('label');
-    label.className = 'sheetlabel';
-    label.textContent = 'Sheet palette';
-    label.append(menu);
-    side.querySelector('.swatches').before(label);
-    const choices = Object.entries(palettes).filter(([, list]) => list);
-    for (const item of workspace.docs.values())
-      if (item.kind === 'Palette') {
-        const list = item.slots.filter(Boolean);
-        if (list.length) choices.push([item.name, list]);
-      }
-    choices.forEach(([name], i) => menu.add(new Option(name, i)));
-    const match = choices.findIndex(([, list]) => list.join() === colours.join());
-    if (match < 0) menu.add(new Option('Current sheet colours', 'current'));
-    menu.value = match < 0 ? 'current' : String(match);
-    menu.onchange = () => {
-      const next = choices[Number(menu.value)]?.[1];
-      if (!next) return;
-      pushUndo({ palette: d.palette, cells: d.cells.slice() });
-      const indices = colourMap(colours, next);
-      d.cells = d.cells.map(v => (v < 0 ? -1 : (indices[v] ?? 0)));
-      d.palette = [...next];
-      colour = indices[colour] ?? 0;
-      d.dirty = true;
-      editor();
-    };
+    side.querySelector('.swatches').before(
+      paletteMenu(
+        colours,
+        (next, indices) => {
+          pushUndo(d, { palette: d.palette, cells: d.cells.slice() });
+          d.cells = d.cells.map(v => (v < 0 ? -1 : (indices[v] ?? 0)));
+          d.palette = next;
+          colour = indices[colour] ?? 0;
+          d.dirty = true;
+          editor();
+        },
+        { label: 'Sheet palette' },
+      ),
+    );
     const spacing = $('#spacing'),
       mirror = $('#mirror');
     mirror.value = localStorage.pixelMirror || 'Off';
@@ -421,11 +445,6 @@ function editor() {
       $('.tiles').append(b);
     }
   }
-  const finger = $('#finger');
-  finger.checked = localStorage.fingerDraws === 'on';
-  finger.onchange = () => {
-    localStorage.fingerDraws = finger.checked ? 'on' : 'off';
-  };
   let prev, snapshot;
   function stroke(e, first = false) {
     const r = cv.getBoundingClientRect(),
@@ -467,7 +486,7 @@ function editor() {
         );
     }
     if (snapshot && snapshot.some((v, i) => v !== drawing.cells[i])) {
-      pushUndo(px ? snapshot : { layer, cells: snapshot });
+      pushUndo(d, px ? snapshot : { layer, cells: snapshot });
       snapshot = null;
       d.dirty = true;
     }
@@ -476,7 +495,7 @@ function editor() {
   }
   bindDrawingInput(
     cv,
-    () => finger.checked,
+    fingerDraws,
     e => {
       if (tool === 'Select') {
         selection.begin(e);
@@ -508,29 +527,6 @@ function editor() {
       snapshot = undefined;
     },
   );
-  $('#undo').onclick = () => {
-    const cells = history.get(d)?.pop();
-    if (cells) {
-      if (px) {
-        d.dirty = true;
-        if (Array.isArray(cells)) {
-          d.cells = cells;
-          paint();
-        } else {
-          d.cells = cells.cells;
-          if (cells.palette) d.palette = cells.palette;
-          else delete d.palette;
-          editor();
-        }
-        return;
-      }
-      if (cells.layer === 0) d.cells = cells.cells;
-      else d.overlays[cells.layer - 1] = cells.cells;
-      editingLayers.set(d, cells.layer);
-      d.dirty = true;
-      editor();
-    }
-  };
   paint();
 }
 
@@ -553,13 +549,22 @@ function mount(main, doc, ctx) {
   if (cur?.doc !== doc) tool = 'Draw';
   cur = { doc, px: doc.kind === 'Pixel', ctx, main };
   editor();
-  return { export: () => exportFile(doc), saved: paint };
+  return {
+    export: () => exportFile(doc),
+    // The tileset picker names unsaved sheets, so a map is drawn again after saving.
+    saved: () => cur.doc === doc && !cur.px && editor(),
+    undo: () => cur.doc === doc && step('undo', 'redo'),
+    redo: () => cur.doc === doc && step('redo', 'undo'),
+    canUndo: () => !!history.get(doc)?.undo.length,
+    canRedo: () => !!history.get(doc)?.redo.length,
+  };
 }
 
 export const pixel = {
   kind: 'Pixel',
   blurb: 'Pixel art editor',
-  glyph: '▦',
+  icon: 'pixel',
+  accent: '#d9644a',
   exportLabel: 'PNG',
   sample: true,
   create(sample) {
@@ -574,13 +579,15 @@ export const pixel = {
   prepare: () => workspace.loadKind('Palette'),
   newFile: ctx => newGridFile('Pixel', ctx),
   mount,
+  thumbnail: d => fitted(raster(d), { pixelated: true, checker: true, background: '#2a2a2a' }),
   cover: canvas => artwork(canvas, false),
 };
 
 export const map = {
   kind: 'Map',
   blurb: 'Tile map editor',
-  glyph: '▧',
+  icon: 'map',
+  accent: '#5b9a5d',
   exportLabel: 'JSON',
   sample: false,
   create() {
@@ -612,5 +619,6 @@ export const map = {
     return newGridFile('Map', ctx);
   },
   mount,
+  thumbnail: mapThumbnail,
   cover: canvas => artwork(canvas, true),
 };

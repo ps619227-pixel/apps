@@ -1,22 +1,25 @@
 import { cube } from '../model-mesh.js';
 import { coverContext } from './util.js';
+import * as workspace from '../workspace.js';
 
 export default {
   kind: 'Model',
   blurb: 'Low-poly 3D modeller',
-  glyph: '⬡',
+  icon: 'model',
+  accent: '#5c7fd6',
   exportLabel: 'GLB',
   sample: true,
-  afterSave: 'state',
   create(sample) {
     return { name: 'Untitled mesh', divisions: 16, parts: sample ? [cube()] : [] };
   },
+  // The palette picker lists workspace palettes.
+  prepare: () => workspace.loadKind('Palette'),
   async mount(main, doc, ctx) {
     main.textContent = 'Opening modeller…';
     try {
       const { modelDesk } = await import('../model.js');
       const desk = modelDesk(main, doc, ctx.notice);
-      return { close: desk.close, export: desk.exportFile };
+      return { ...desk, export: desk.exportFile };
     } catch (error) {
       main.textContent = 'Could not open the 3D viewport. ' + error.message;
     }

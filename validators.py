@@ -124,6 +124,17 @@ def validate_audio(patch):
                 raise ValueError
 
 
+def palette_size(d):
+    """Voxel and Model files may carry their own palette of up to 32 colours."""
+    palette = d.get("palette")
+    if palette is None:
+        return 32
+    if not isinstance(palette, list) or not 1 <= len(palette) <= 32 or not all(
+            isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in palette):
+        raise ValueError
+    return len(palette)
+
+
 def validate_document(d):
     kind = d["kind"]
     if not isinstance(d["name"], str) or not d["name"].strip():
@@ -134,6 +145,8 @@ def validate_document(d):
                 c is None or isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in slots):
             raise ValueError
         return
+    if kind in ("Model", "Voxel"):
+        colours = palette_size(d)
     if kind == "Model":
         if type(d.get("divisions")) is not int or d["divisions"] not in (1, 10, 16) or not isinstance(d.get("parts"), list):
             raise ValueError
@@ -145,7 +158,7 @@ def validate_document(d):
                 if not isinstance(point, list) or len(point) != 3 or not all(type(n) in (float, int) and abs(n) <= 1e12 for n in point):
                     raise ValueError
             for key, colour in pixels.items():
-                if not re.fullmatch(r"0|[1-9][0-9]{0,3}", key) or int(key) >= 6144 or type(colour) is not int or not 0 <= colour < 32:
+                if not re.fullmatch(r"0|[1-9][0-9]{0,3}", key) or int(key) >= 6144 or type(colour) is not int or not 0 <= colour < colours:
                     raise ValueError
         return
     if kind == "Audio":
@@ -158,7 +171,7 @@ def validate_document(d):
         for cell, colour in cubes.items():
             if not re.fullmatch(r"0|[1-9][0-9]{0,3}", cell) or int(cell) >= 4096:
                 raise ValueError
-            if type(colour) is not int or not 0 <= colour < 32:
+            if type(colour) is not int or not 0 <= colour < colours:
                 raise ValueError
         return
     if kind == "CAD":

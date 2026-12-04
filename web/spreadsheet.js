@@ -4,26 +4,15 @@ export function spreadsheetDesk(main, doc) {
   let tab = openTabs.get(doc) || 0,
     selected = 'A1';
   main.innerHTML =
-    '<div class="documentbar"><input id="name" maxlength="80" aria-label="Workbook name"><span id="state" class="badge"></span></div><div class="sheet-tools"><label><input type="checkbox"> Highlight negatives</label><strong class="cell-address"></strong><label>Cell colour <select class="cell-fill"><option value="">None</option><option value="gold">Gold</option><option value="blue">Blue</option><option value="green">Green</option><option value="rose">Rose</option></select></label><label>Formula range <input class="formula-range" size="14" aria-label="Formula range"></label><button data-formula="SUM">Insert sum</button><button data-formula="AVERAGE">Insert average</button></div><div class="sheet-scroll"><table class="sheet-grid" aria-label="Worksheet"></table></div><div class="sheet-tabs" aria-label="Worksheets"><button>Sheet1</button><button>Sheet2</button></div>';
+    '<div class="sheet-tools"><label><input type="checkbox"> Highlight negatives</label><strong class="cell-address"></strong><label>Cell colour <select class="cell-fill"><option value="">None</option><option value="gold">Gold</option><option value="blue">Blue</option><option value="green">Green</option><option value="rose">Rose</option></select></label><label>Formula range <input class="formula-range" size="14" aria-label="Formula range"></label><button data-formula="SUM">Insert sum</button><button data-formula="AVERAGE">Insert average</button></div><div class="sheet-scroll"><table class="sheet-grid" aria-label="Worksheet"></table></div><div class="sheet-tabs" aria-label="Worksheets"><button>Sheet1</button><button>Sheet2</button></div>';
   const q = s => main.querySelector(s),
     grid = q('table'),
-    name = q('#name'),
     highlight = q('[type=checkbox]');
   const inputs = new Map(),
     tabs = [...main.querySelectorAll('.sheet-tabs button')];
-  function state() {
-    q('#state').textContent = doc.dirty ? 'Unsaved' : 'Saved';
-  }
   function dirty() {
     doc.dirty = true;
-    state();
   }
-  name.value = doc.name;
-  name.onchange = () => {
-    doc.name = name.value.trim() || doc.name;
-    name.value = doc.name;
-    dirty();
-  };
   highlight.checked = doc.highlightNegatives;
   highlight.onchange = () => {
     doc.highlightNegatives = highlight.checked;
@@ -130,7 +119,6 @@ export function spreadsheetDesk(main, doc) {
   }
   tabs.forEach((b, i) => (b.onclick = () => select(i)));
   select(tab);
-  state();
   return () => {
     const a = document.createElement('a');
     a.download = doc.name + ' - Sheet' + (tab + 1) + '.csv';

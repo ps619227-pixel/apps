@@ -5,7 +5,9 @@ import { download } from './util.js';
 export default {
   kind: 'Material',
   blurb: 'Tile texture generator',
-  glyph: '◈',
+  icon: 'material',
+  accent: '#9b6fc4',
+  history: 'snapshots',
   exportLabel: 'graph',
   sample: true,
   create(sample) {

@@ -5,10 +5,11 @@ import { coverContext } from './util.js';
 export default {
   kind: 'Audio',
   blurb: 'Synth and step sequencer',
-  glyph: '♫',
+  icon: 'audio',
+  accent: '#c25b9a',
+  history: 'snapshots',
   exportLabel: 'WAV',
   sample: true,
-  afterSave: 'state',
   create(sample) {
     return { name: sample ? 'Dusk signal' : 'Untitled patch', patch: newPatch(sample) };
   },

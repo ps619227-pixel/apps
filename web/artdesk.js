@@ -1,5 +1,6 @@
-import { railButton } from './desk.js';
+import { railButton, panelsButton } from './desk.js';
 import { bindDrawingInput } from './input.js';
+import { fingerDraws } from './kit/settings.js';
 
 const histories = new WeakMap();
 export function artCover(canvas, vector) {
@@ -50,7 +51,7 @@ function loadImage(src) {
     image.src = src;
   });
 }
-export function openArtDesk(main, d, notice) {
+export function openArtDesk(main, d, notice, viewport) {
   const photo = d.kind === 'Photo',
     tools = photo ? ['Brush', 'Eraser'] : ['Move', 'Rectangle', 'Ellipse'];
   let tool = photo ? 'Brush' : 'Rectangle',
@@ -59,13 +60,11 @@ export function openArtDesk(main, d, notice) {
     original,
     previous,
     ready = true;
-  const stack = histories.get(d) || [];
-  histories.set(d, stack);
-  main.innerHTML = `<div class="documentbar"><input id="name" aria-label="Document name" maxlength="80"><small id="dimensions"></small><span id="state" class="badge"></span><button id="undo">↶ Undo</button><button id="panels" aria-expanded="false">Properties</button></div>
-  <div class="desk"><div class="rail" role="toolbar" aria-label="Drawing tools">${tools.map(t => railButton(t, t)).join('')}</div>
-  <section class="workarea"><div class="options"><strong id="toolname"></strong><label class="finger"><input type="checkbox" id="finger"> Finger draws</label></div>
-  <div class="stage"><div class="surface"><canvas class="edit smooth" aria-label="${d.kind} canvas"></canvas></div></div>
-  <footer>${photo ? 'Photo' : 'Vector drawing'}</footer></section>
+  const history = histories.get(d) || { undo: [], redo: [] };
+  histories.set(d, history);
+  main.innerHTML = `<div class="desk"><div class="rail" role="toolbar" aria-label="Drawing tools">${tools.map(t => railButton(t, t)).join('')}</div>
+  <section class="workarea"><div class="options"><strong id="toolname"></strong><small class="options-end" id="dimensions"></small>${panelsButton('Properties')}</div>
+  <div class="stage"><div class="surface"><canvas class="edit smooth" aria-label="${d.kind} canvas"></canvas></div></div></section>
   <aside aria-label="Properties"><h3>${photo ? 'Brush' : 'Shape'}</h3><label class="property">Colour <input type="color" value="#417d83"></label>
   ${photo ? '<label class="property">Size <select id="size"><option>2</option><option selected>8</option><option>16</option><option>32</option></select></label><button id="import">Import image…</button><input type="file" accept="image/png,image/jpeg,image/webp" hidden><button id="rotate">Rotate 90° ↻</button>' : '<div class="shapeactions"><button id="duplicate">Duplicate</button><button id="forward">Forward</button><button id="backward">Backward</button></div><button id="remove">Delete selected</button>'}</aside></div>`;
   const q = s => main.querySelector(s),
@@ -78,13 +77,13 @@ export function openArtDesk(main, d, notice) {
     q('.surface').style.setProperty('--aspect', d.w / d.h);
     q('#dimensions').textContent = d.w + ' × ' + d.h + ' px';
   }
-  function status() {
-    q('#state').textContent = d.dirty ? 'Unsaved' : 'Saved';
-    q('#undo').disabled = !stack.length || !ready;
-  }
+  function status() {}
+  const current = () =>
+    photo ? { image: d.image, w: d.w, h: d.h } : d.shapes.map(s => ({ ...s }));
   function remember() {
-    stack.push(photo ? { image: d.image, w: d.w, h: d.h } : d.shapes.map(s => ({ ...s })));
-    if (stack.length > (photo ? 5 : 30)) stack.shift();
+    history.undo.push(current());
+    if (history.undo.length > (photo ? 5 : 30)) history.undo.shift();
+    history.redo.length = 0;
   }
   function changed() {
     d.dirty = true;
@@ -158,22 +157,11 @@ export function openArtDesk(main, d, notice) {
     if (!photo) drawVector();
   }
   tools.forEach(t => (q('#' + t).onclick = () => select(t)));
-  const finger = q('#finger');
-  finger.checked = localStorage.fingerDraws === 'on';
-  finger.onchange = () => {
-    localStorage.fingerDraws = finger.checked ? 'on' : 'off';
-  };
   q('#panels').onclick = e =>
     e.currentTarget.setAttribute(
       'aria-expanded',
       String(document.body.classList.toggle('showpanels')),
     );
-  q('#name').value = d.name;
-  q('#name').onchange = e => {
-    d.name = e.target.value.trim() || d.name;
-    e.target.value = d.name;
-    changed();
-  };
   function point(e) {
     const r = cv.getBoundingClientRect();
     return {
@@ -241,7 +229,7 @@ export function openArtDesk(main, d, notice) {
   }
   bindDrawingInput(
     cv,
-    () => finger.checked,
+    fingerDraws,
     e => {
       if (!ready) return;
       origin = point(e);
@@ -372,9 +360,10 @@ export function openArtDesk(main, d, notice) {
       }
     };
   }
-  q('#undo').onclick = () => {
-    if (!stack.length || !ready) return;
-    const state = stack.pop();
+  function step(from, to) {
+    if (!history[from].length || !ready) return;
+    history[to].push(current());
+    const state = history[from].pop();
     if (photo) {
       Object.assign(d, state);
       dimensions();
@@ -385,8 +374,8 @@ export function openArtDesk(main, d, notice) {
       drawVector();
     }
     changed();
-  };
-  document.querySelector('#export').onclick = () => {
+  }
+  function exportFile() {
     if (!ready) return;
     const a = document.createElement('a');
     a.download = d.name + (photo ? '.png' : '.svg');
@@ -395,10 +384,17 @@ export function openArtDesk(main, d, notice) {
       : URL.createObjectURL(new Blob([svgText(d)], { type: 'image/svg+xml' }));
     a.click();
     if (!photo) setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
+  }
+  viewport?.(q('.stage'), q('.surface'));
   dimensions();
   select(tool);
   if (photo) restorePhoto();
   else drawVector();
-  status();
+  return {
+    export: exportFile,
+    undo: () => step('undo', 'redo'),
+    redo: () => step('redo', 'undo'),
+    canUndo: () => history.undo.length > 0 && ready,
+    canRedo: () => history.redo.length > 0 && ready,
+  };
 }

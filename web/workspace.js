@@ -67,6 +67,7 @@ export function list(kind) {
       name: doc.name,
       rev: doc.rev,
       updated: meta?.updated ?? Date.now() / 1000,
+      thumb: meta?.thumb,
       dirty: doc.dirty,
       saved: !!meta,
     });
@@ -74,6 +75,12 @@ export function list(kind) {
   return [...items.values()]
     .filter(item => !kind || item.kind === kind)
     .sort((a, b) => b.updated - a.updated);
+}
+
+/** Note that a file's thumbnail changed (its stamp comes from the server). */
+export function setThumb(id, stamp) {
+  const meta = files.get(id);
+  if (meta) meta.thumb = stamp;
 }
 
 export function has(id) {
@@ -111,7 +118,9 @@ export async function save(batch) {
     const { dirty, ...current } = doc;
     doc.dirty = JSON.stringify(current) !== JSON.stringify(payload[i]);
     doc.rev = result[doc.id];
+    const thumb = files.get(doc.id)?.thumb;
     files.set(doc.id, {
+      thumb,
       id: doc.id,
       kind: doc.kind,
       name: doc.name,

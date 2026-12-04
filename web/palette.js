@@ -29,7 +29,7 @@ export function fillRamp(slots, start, end) {
 }
 export function paletteDesk(main, d) {
   main.innerHTML =
-    '<div class="documentbar"><input id="name" maxlength="80" aria-label="Palette name"><span class="badge" id="state"></span></div><section class="palette-room"><h2>Palette explorer</h2><p>Select a square to set its colour. Drag a block onto another square to move or swap it.</p><div class="palette-board" aria-label="Colour arrangement"></div><div class="palette-controls"><input type="color" aria-label="Swatch colour"><input class="hex" aria-label="Hex colour" size="8" maxlength="7"><button class="set">Set colour</button><button class="remove">Clear square</button><button class="move">Move to…</button><button class="ramp">Fill ramp to…</button></div><output></output></section>';
+    '<section class="palette-room"><h2>Palette explorer</h2><p>Select a square to set its colour. Drag a block onto another square to move or swap it.</p><div class="palette-board" aria-label="Colour arrangement"></div><div class="palette-controls"><input type="color" aria-label="Swatch colour"><input class="hex" aria-label="Hex colour" size="8" maxlength="7"><button class="set">Set colour</button><button class="remove">Clear square</button><button class="move">Move to…</button><button class="ramp">Fill ramp to…</button></div><output></output></section>';
   const q = s => main.querySelector(s),
     board = q('.palette-board'),
     picker = q('[type=color]');
@@ -46,18 +46,9 @@ export function paletteDesk(main, d) {
     hex.setCustomValidity('');
     if (/^#?[a-f0-9]{6}$/i.test(hex.value)) picker.value = '#' + hex.value.replace('#', '');
   };
-  const name = q('#name');
-  name.value = d.name;
   function dirty() {
     d.dirty = true;
-    q('#state').textContent = 'Unsaved';
   }
-  name.onchange = () => {
-    d.name = name.value.trim() || d.name;
-    name.value = d.name;
-    dirty();
-  };
-  q('#state').textContent = d.dirty ? 'Unsaved' : 'Saved';
   function refresh() {
     [...board.children].forEach((b, i) => {
       b.style.backgroundColor = d.slots[i] || '';

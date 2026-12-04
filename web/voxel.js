@@ -1,8 +1,9 @@
-import { palettes } from './material-colours.js';
+import { DEFAULT, paletteMenu } from './kit/palette.js';
+import { fingerDraws } from './kit/settings.js';
+import { icon } from './kit/icons.js';
 import { bindDrawingInput } from './input.js';
 
 const size = 16;
-const colours = palettes['ENDESGA 32'];
 const key = (x, y, z) => x + size * y + size * size * z;
 const coords = id => [id % size, Math.floor(id / size) % size, Math.floor(id / (size * size))];
 const inside = p => p.every(n => Number.isInteger(n) && n >= 0 && n < size);
@@ -34,16 +35,27 @@ function rotate(x, y, turn) {
 }
 const project = (u, v, z) => [(u - v) * 10, (u + v) * 5 - z * 10];
 const points = corners => corners.map(p => project(...p).join(',')).join(' ');
-const shades = colours.map(c =>
-  [1, 0.81, 0.65].map(
-    light =>
-      'rgb(' +
-      [1, 3, 5].map(i => Math.round(parseInt(c.slice(i, i + 2), 16) * light)).join(',') +
-      ')',
-  ),
-);
+// Each colour in three lights: top, left and right faces.
+const shadeCache = new Map();
+function shadesFor(colours) {
+  const key = colours.join();
+  if (!shadeCache.has(key))
+    shadeCache.set(
+      key,
+      colours.map(c =>
+        [1, 0.81, 0.65].map(
+          light =>
+            'rgb(' +
+            [1, 3, 5].map(i => Math.round(parseInt(c.slice(i, i + 2), 16) * light)).join(',') +
+            ')',
+        ),
+      ),
+    );
+  return shadeCache.get(key);
+}
 
-export function scene(cubes, turn = 0, grid = true) {
+export function scene(cubes, turn = 0, grid = true, colours = DEFAULT) {
+  const shades = shadesFor(colours);
   const floor = [],
     faces = [],
     sorted = [];
@@ -75,7 +87,7 @@ export function scene(cubes, turn = 0, grid = true) {
         adj = [x, y, z + dz],
         next = inside(adj) ? key(...adj) : -1;
       if (next !== -1 && Object.hasOwn(cubes, next)) return;
-      const fill = shades[c][side];
+      const fill = (shades[c] || shades[0])[side];
       faces.push(
         '<polygon data-cube="' +
           id +
@@ -139,7 +151,7 @@ export function scene(cubes, turn = 0, grid = true) {
 }
 
 // MagicaVoxel v150 stores palette indices from 1 and uses Z for height.
-export function voxFile(cubes) {
+export function voxFile(cubes, colours = DEFAULT) {
   const items = Object.entries(cubes),
     bytes = new Uint8Array(8 + 12 + 24 + 16 + items.length * 4 + 1036);
   const view = new DataView(bytes.buffer);
@@ -170,12 +182,32 @@ export function voxFile(cubes) {
     at += 4;
   }
   chunk('RGBA', 1024);
-  for (const hex of colours) {
+  for (const hex of colours.slice(0, 255)) {
     bytes.set([...[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)), 255], at);
     at += 4;
   }
   return bytes;
 }
+/** A standalone SVG of a model, for file thumbnails. */
+export function voxelSVG(cubes, colours = DEFAULT) {
+  let top = -20;
+  for (const id of Object.keys(cubes)) {
+    const [x, y, z] = coords(Number(id));
+    top = Math.min(top, (x + y) * 5 - (z + 1) * 10 - 12);
+  }
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="344" height="' +
+    (172 - top) +
+    '" viewBox="-172 ' +
+    top +
+    ' 344 ' +
+    (172 - top) +
+    '"><style>.vox-ground{fill:#444a4e;stroke:#657175}</style>' +
+    scene(cubes, 0, false, colours) +
+    '</svg>'
+  );
+}
+
 const sessions = new WeakMap();
 export function voxelDesk(main, doc, notice) {
   let ui = sessions.get(doc);
@@ -184,14 +216,15 @@ export function voxelDesk(main, doc, notice) {
     sessions.set(doc, ui);
   }
   main.innerHTML =
-    '<div class="documentbar"><input id="name" maxlength="80" aria-label="Model name"><small>16 × 16 × 16</small><span class="badge" id="state"></span><button class="vox-undo">Undo</button><button class="vox-redo">Redo</button></div><div class="vox-layout"><div class="vox-work"><div class="vox-tools" role="toolbar" aria-label="Voxel tools"></div><svg class="vox-stage" viewBox="-172 -70 344 240" aria-label="Voxel model"></svg><div class="vox-camera"><button aria-label="Rotate left">↶</button><span>Rotate</span><button aria-label="Rotate right">↷</button><small class="vox-count"></small></div></div><section class="vox-inspector"><h3>ENDESGA 32</h3><div class="swatches"></div><p class="vox-tip"></p><label><input type="checkbox" class="vox-grid"> Show grid</label><label><input type="checkbox" class="vox-finger"> Finger edits</label></section></div>';
+    '<div class="vox-layout"><div class="vox-work"><div class="vox-tools" role="toolbar" aria-label="Voxel tools"></div><svg class="vox-stage" viewBox="-172 -70 344 240" aria-label="Voxel model"></svg><div class="vox-camera"><button aria-label="Rotate left" class="flip">' +
+    icon('rotate') +
+    '</button><span>Rotate</span><button aria-label="Rotate right">' +
+    icon('rotate') +
+    '</button><small class="vox-count"></small><small>16 × 16 × 16</small></div></div><section class="vox-inspector"><h3>Colour</h3><div class="swatches"></div><p class="vox-tip"></p><label><input type="checkbox" class="vox-grid"> Show grid</label></section></div>';
   const q = s => main.querySelector(s),
-    stage = q('.vox-stage'),
-    name = q('#name'),
-    finger = q('.vox-finger');
+    stage = q('.vox-stage');
   function dirty() {
     doc.dirty = true;
-    q('#state').textContent = 'Unsaved';
   }
   function render() {
     const ids = Object.keys(doc.cubes);
@@ -202,10 +235,8 @@ export function voxelDesk(main, doc, notice) {
       top = Math.min(top, (u + v) * 5 - (z + 1) * 10 - 12);
     }
     stage.setAttribute('viewBox', '-172 ' + top + ' 344 ' + (172 - top));
-    stage.innerHTML = scene(doc.cubes, ui.turn, ui.grid);
+    stage.innerHTML = scene(doc.cubes, ui.turn, ui.grid, colours);
     q('.vox-count').textContent = ids.length + ' cubes';
-    q('.vox-undo').disabled = !ui.undo.length;
-    q('.vox-redo').disabled = !ui.redo.length;
   }
   function apply(id, value) {
     if (value === undefined) delete doc.cubes[id];
@@ -229,12 +260,32 @@ export function voxelDesk(main, doc, notice) {
   for (const t of Object.keys(hints)) {
     const b = document.createElement('button');
     b.textContent = t;
+    const key = { Add: 'a', Paint: 'b', Erase: 'e', Pick: 'i' }[t];
+    b.dataset.key = key;
+    b.title = t + ' (' + key.toUpperCase() + ')';
     b.onclick = () => {
       ui.tool = t;
       controls();
     };
     q('.vox-tools').append(b);
   }
+  const colours = doc.palette || DEFAULT;
+  ui.colour = Math.min(ui.colour, colours.length - 1);
+  q('.swatches').before(
+    paletteMenu(
+      colours,
+      (next, indices) => {
+        for (const id of Object.keys(doc.cubes)) doc.cubes[id] = indices[doc.cubes[id]] ?? 0;
+        doc.palette = next;
+        ui.colour = indices[ui.colour] ?? 0;
+        // Earlier undo steps refer to the old colours.
+        ui.undo.length = ui.redo.length = 0;
+        dirty();
+        voxelDesk(main, doc, notice);
+      },
+      { max: 32 },
+    ),
+  );
   colours.forEach((c, i) => {
     const b = document.createElement('button');
     b.style.background = c;
@@ -249,7 +300,7 @@ export function voxelDesk(main, doc, notice) {
   let hit, start;
   bindDrawingInput(
     stage,
-    () => finger.checked,
+    fingerDraws,
     e => {
       hit = e.target.closest('polygon');
       start = [e.clientX, e.clientY];
@@ -284,16 +335,18 @@ export function voxelDesk(main, doc, notice) {
       apply(id, value);
     },
   );
-  q('.vox-undo').onclick = () => {
+  function undo() {
     const change = ui.undo.pop();
+    if (!change) return;
     ui.redo.push(change);
     apply(change.id, change.prior);
-  };
-  q('.vox-redo').onclick = () => {
+  }
+  function redo() {
     const change = ui.redo.pop();
+    if (!change) return;
     ui.undo.push(change);
     apply(change.id, change.value);
-  };
+  }
   q('.vox-camera')
     .querySelectorAll('button')
     .forEach(
@@ -309,26 +362,22 @@ export function voxelDesk(main, doc, notice) {
     ui.grid = grid.checked;
     render();
   };
-  finger.checked = localStorage.fingerDraws === 'on';
-  finger.onchange = () => {
-    localStorage.fingerDraws = finger.checked ? 'on' : 'off';
-  };
-  name.value = doc.name;
-  name.onchange = () => {
-    doc.name = name.value.trim() || doc.name;
-    name.value = doc.name;
-    dirty();
-  };
-  q('#state').textContent = doc.dirty ? 'Unsaved' : 'Saved';
   controls();
   render();
-  return () => {
+  const exportFile = () => {
     const a = document.createElement('a');
     a.download = doc.name + '.vox';
     a.href = URL.createObjectURL(
-      new Blob([voxFile(doc.cubes)], { type: 'application/octet-stream' }),
+      new Blob([voxFile(doc.cubes, doc.palette || DEFAULT)], { type: 'application/octet-stream' }),
     );
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  return {
+    export: exportFile,
+    undo,
+    redo,
+    canUndo: () => ui.undo.length > 0,
+    canRedo: () => ui.redo.length > 0,
   };
 }

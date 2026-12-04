@@ -10,7 +10,7 @@ export function audioDesk(main, doc, notice) {
     dirty();
   }
   main.innerHTML =
-    '<div class="documentbar"><input id="name" aria-label="Patch name" maxlength="80"><span id="state" class="badge"></span></div><div class="aw-transport"><button class="aw-play primary">Play</button><button class="aw-stop" disabled>Stop</button><label>Tempo <input class="aw-bpm" type="number" min="40" max="240"> BPM</label><span role="status"></span></div><div class="aw-body"><div class="aw-tabs" aria-label="Voices"></div><div class="aw-patch"><div class="graph-scroll aw-scroll"><div class="graph-board freegraph aw-board"><svg class="graph-wires" aria-hidden="true"></svg></div></div><div class="aw-rack"></div></div><section class="aw-sequence"><h3>Eight-step piano roll</h3><div class="aw-roll"></div></section></div>';
+    '<div class="aw-transport"><button class="aw-play primary">Play</button><button class="aw-stop" disabled>Stop</button><label>Tempo <input class="aw-bpm" type="number" min="40" max="240"> BPM</label><span role="status"></span></div><div class="aw-body"><div class="aw-tabs" aria-label="Voices"></div><div class="aw-patch"><div class="graph-scroll aw-scroll"><div class="graph-board freegraph aw-board"><svg class="graph-wires" aria-hidden="true"></svg></div></div><div class="aw-rack"></div></div><section class="aw-sequence"><h3>Eight-step piano roll</h3><div class="aw-roll"></div></section></div>';
   const q = s => main.querySelector(s),
     tabs = q('.aw-tabs'),
     rack = q('.aw-rack'),
@@ -27,16 +27,7 @@ export function audioDesk(main, doc, notice) {
     closed = false;
   function dirty() {
     doc.dirty = true;
-    q('#state').textContent = 'Unsaved';
   }
-  q('#state').textContent = doc.dirty ? 'Unsaved' : 'Saved';
-  const name = q('#name');
-  name.value = doc.name;
-  name.onchange = () => {
-    doc.name = name.value.trim() || doc.name;
-    name.value = doc.name;
-    dirty();
-  };
   const bpm = q('.aw-bpm');
   bpm.value = p.bpm;
   bpm.onchange = () => {

@@ -78,10 +78,12 @@ def setup_database():
                    " PRIMARY KEY(id, revision))")
         db.execute("INSERT OR IGNORE INTO revisions SELECT id, revision, payload, updated FROM docs")
         db.execute("CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, type TEXT, data BLOB, created REAL)")
+        db.execute("CREATE TABLE IF NOT EXISTS thumbs(id TEXT PRIMARY KEY, type TEXT, data BLOB, updated REAL)")
         cutoff = time() - TRASH_DAYS * 86400
         old = [row["id"] for row in db.execute("SELECT id FROM docs WHERE deleted < ?", (cutoff,))]
         for doc_id in old:
             db.execute("DELETE FROM revisions WHERE id=?", (doc_id,))
+            db.execute("DELETE FROM thumbs WHERE id=?", (doc_id,))
             db.execute("DELETE FROM docs WHERE id=?", (doc_id,))
         db.execute("COMMIT")
     finally:
@@ -94,10 +96,15 @@ def entry(row):
             "updated": row["updated"], "size": row["size"]}
     if row["deleted"]:
         item["deleted"] = row["deleted"]
+    if row["thumb"]:
+        item["thumb"] = row["thumb"]
     return item
 
 
-LIST_COLUMNS = "id, kind, name, revision, updated, deleted, length(payload) AS size"
+LIST_COLUMNS = ("id, kind, name, revision, docs.updated AS updated, deleted, length(payload) AS size,"
+                " (SELECT updated FROM thumbs WHERE thumbs.id = docs.id) AS thumb")
+THUMB_TYPES = {"image/png", "image/webp", "image/jpeg"}
+MAX_THUMB = 256 * 1024
 
 
 def check_envelope(d):
@@ -266,6 +273,7 @@ class Handler(SimpleHTTPRequestHandler):
             name = (row["name"] + " copy")[:120]
             doc = dict(json.loads(row["payload"]), id=copy_id, name=name, rev=0)
             write(db, copy_id, json.dumps(doc), 1, row["kind"], name, now)
+            db.execute("INSERT INTO thumbs SELECT ?, type, data, ? FROM thumbs WHERE id=?", (copy_id, now, doc_id))
             db.execute("COMMIT")
             new = db.execute(f"SELECT {LIST_COLUMNS} FROM docs WHERE id=?", (copy_id,)).fetchone()
         self.reply(entry(new))
@@ -280,6 +288,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not row["deleted"]:
                     raise Problem("Move the file to the trash before deleting it for good.", 409)
                 db.execute("DELETE FROM revisions WHERE id=?", (doc_id,))
+                db.execute("DELETE FROM thumbs WHERE id=?", (doc_id,))
                 db.execute("DELETE FROM docs WHERE id=?", (doc_id,))
             else:
                 for kind, fields in REFERENCES.items():
@@ -346,6 +355,34 @@ class Handler(SimpleHTTPRequestHandler):
             db.execute("INSERT OR IGNORE INTO blobs VALUES (?,?,?,?)", (digest, kind, data, time()))
         self.reply({"hash": digest, "type": kind, "size": len(data)})
 
+    def save_thumb(self, query, doc_id):
+        """A small preview image of a file, uploaded by the client after saving."""
+        kind = self.headers.get_content_type()
+        if kind not in THUMB_TYPES:
+            raise Problem("A thumbnail must be a PNG, WebP or JPEG image.", 415)
+        data = self.body()
+        if len(data) > MAX_THUMB:
+            raise Problem("The thumbnail is larger than 256 KB.", 413)
+        with closing(connect()) as db:
+            if not db.execute("SELECT 1 FROM docs WHERE id=? AND deleted IS NULL", (doc_id,)).fetchone():
+                raise Problem("That file is not in the workspace.", 404)
+            now = time()
+            db.execute("INSERT OR REPLACE INTO thumbs VALUES (?,?,?,?)", (doc_id, kind, data, now))
+        self.reply({"thumb": now})
+
+    def get_thumb(self, query, doc_id):
+        with closing(connect()) as db:
+            row = db.execute("SELECT type, data FROM thumbs WHERE id=?", (doc_id,)).fetchone()
+        if not row:
+            raise Problem("That file has no thumbnail.", 404)
+        self.send_response(200)
+        self.send_header("Content-Type", row["type"])
+        self.send_header("Content-Length", str(len(row["data"])))
+        # The client asks for ?v=<time saved>, so each version can be cached for good.
+        self.send_header("Cache-Control", "max-age=31536000, immutable" if "v" in query else "no-cache")
+        self.end_headers()
+        self.wfile.write(row["data"])
+
     def get_blob(self, query, digest):
         with closing(connect()) as db:
             row = db.execute("SELECT type, data FROM blobs WHERE hash=?", (digest,)).fetchone()
@@ -394,6 +431,7 @@ ROUTES = {
         (r"/api/files", Handler.list_files),
         (rf"/api/files/{ID}", Handler.get_file),
         (rf"/api/files/{ID}/versions", Handler.versions),
+        (rf"/api/files/{ID}/thumb", Handler.get_thumb),
         (rf"/api/files/{ID}/versions/(\d+)", Handler.version),
         (r"/api/blobs/([0-9a-f]{64})", Handler.get_blob),
         (r"/api/workspace", Handler.all_documents),
@@ -402,6 +440,7 @@ ROUTES = {
         (r"/api/files", Handler.save_files),
         (r"/api/workspace", Handler.save_files),
         (rf"/api/files/{ID}/duplicate", Handler.duplicate),
+        (rf"/api/files/{ID}/thumb", Handler.save_thumb),
         (rf"/api/files/{ID}/restore", Handler.restore),
         (rf"/api/files/{ID}/versions/(\d+)/restore", Handler.restore_version),
         (r"/api/blobs", Handler.save_blob),

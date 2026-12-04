@@ -1,4 +1,6 @@
 import { bindDrawingInput } from './input.js';
+import { fingerDraws } from './kit/settings.js';
+import { toolKeys } from './desk.js';
 
 const width = 297,
   height = 210;
@@ -117,28 +119,26 @@ export function planSVG(shapes) {
   );
 }
 const histories = new WeakMap();
-export function cadDesk(main, doc, notice) {
+export function cadDesk(main, doc, notice, viewport) {
   main.innerHTML =
-    '<div class="documentbar"><input id="name" aria-label="Drawing name" maxlength="80"><small>A4 landscape · mm</small><span id="state" class="badge"></span><button class="cad-undo">Undo</button></div><div class="cad-tools" role="toolbar" aria-label="Drawing tools"></div><div class="cad-layout"><div class="cad-stage"><svg class="cad-paper" viewBox="0 0 297 210" aria-label="Drawing sheet"><defs><pattern id="cad-grid" width="5" height="5" patternUnits="userSpaceOnUse"><path d="M5 0H0V5" fill="none" stroke="#bfcbd1" stroke-width=".22"/></pattern></defs><rect width="297" height="210" fill="url(#cad-grid)"/><g class="cad-objects" fill="none" stroke="currentColor" stroke-width=".45"></g></svg></div><section class="cad-props"><h3>Drawing</h3><label><input type="checkbox" class="cad-snap" checked> Snap to 5 mm grid</label><label><input type="checkbox" class="cad-finger"> Finger draws</label><div class="cad-fields"></div></section></div>';
+    '<div class="cad-tools" role="toolbar" aria-label="Drawing tools"></div><div class="cad-layout"><div class="cad-stage"><svg class="cad-paper" viewBox="0 0 297 210" aria-label="Drawing sheet"><defs><pattern id="cad-grid" width="5" height="5" patternUnits="userSpaceOnUse"><path d="M5 0H0V5" fill="none" stroke="#bfcbd1" stroke-width=".22"/></pattern></defs><rect width="297" height="210" fill="url(#cad-grid)"/><g class="cad-objects" fill="none" stroke="currentColor" stroke-width=".45"></g></svg></div><section class="cad-props"><h3>Drawing</h3><small>A4 landscape · mm</small><label><input type="checkbox" class="cad-snap" checked> Snap to 5 mm grid</label><div class="cad-fields"></div></section></div>';
   const q = s => main.querySelector(s),
     paper = q('.cad-paper'),
     objects = q('.cad-objects'),
-    props = q('.cad-fields'),
-    undo = q('.cad-undo');
-  const stack = histories.get(doc) || [];
-  histories.set(doc, stack);
+    props = q('.cad-fields');
+  const history = histories.get(doc) || { undo: [], redo: [] };
+  histories.set(doc, history);
   let tool = 'Select',
     selected = -1,
     start = null,
     draft = null;
   function dirty() {
     doc.dirty = true;
-    q('#state').textContent = 'Unsaved';
   }
   function remember() {
-    stack.push(doc.shapes.slice());
-    if (stack.length > 40) stack.shift();
-    undo.disabled = false;
+    history.undo.push(doc.shapes.slice());
+    if (history.undo.length > 40) history.undo.shift();
+    history.redo.length = 0;
   }
   function draw() {
     // Transparent wide strokes give thin pen lines a usable hit target.
@@ -233,6 +233,10 @@ export function cadDesk(main, doc, notice) {
   for (const label of ['Select', ...Object.keys(fields)]) {
     const b = document.createElement('button');
     b.textContent = label;
+    if (toolKeys[label]) {
+      b.dataset.key = toolKeys[label];
+      b.title = label + ' (' + toolKeys[label].toUpperCase() + ')';
+    }
     b.onclick = () => selectTool(label);
     q('.cad-tools').append(b);
   }
@@ -256,14 +260,9 @@ export function cadDesk(main, doc, notice) {
         : fromDrag(tool, start, p);
     draw();
   }
-  const finger = q('.cad-finger');
-  finger.checked = localStorage.fingerDraws === 'on';
-  finger.onchange = () => {
-    localStorage.fingerDraws = finger.checked ? 'on' : 'off';
-  };
   bindDrawingInput(
     paper,
-    () => finger.checked,
+    fingerDraws,
     e => {
       if (tool === 'Select') {
         const hit = e.target.closest('[data-shape]');
@@ -299,32 +298,31 @@ export function cadDesk(main, doc, notice) {
       inspector();
     },
   );
-  undo.onclick = () => {
-    if (!stack.length) return;
-    doc.shapes = stack.pop();
-    undo.disabled = !stack.length;
+  function step(from, to) {
+    if (!history[from].length) return;
+    history[to].push(doc.shapes.slice());
+    doc.shapes = history[from].pop();
     selected = -1;
     start = null;
     draft = null;
     dirty();
     draw();
     inspector();
-  };
-  undo.disabled = !stack.length;
-  q('#state').textContent = doc.dirty ? 'Unsaved' : 'Saved';
-  const name = q('#name');
-  name.value = doc.name;
-  name.onchange = () => {
-    doc.name = name.value.trim() || doc.name;
-    name.value = doc.name;
-    dirty();
-  };
+  }
+  viewport?.(q('.cad-stage'), paper);
   selectTool('Select');
-  return () => {
+  const exportFile = () => {
     const a = document.createElement('a');
     a.download = doc.name + '.svg';
     a.href = URL.createObjectURL(new Blob([planSVG(doc.shapes)], { type: 'image/svg+xml' }));
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  return {
+    export: exportFile,
+    undo: () => step('undo', 'redo'),
+    redo: () => step('redo', 'undo'),
+    canUndo: () => history.undo.length > 0,
+    canRedo: () => history.redo.length > 0,
   };
 }

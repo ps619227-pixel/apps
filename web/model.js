@@ -9,14 +9,15 @@ import {
   meshData,
   texel,
 } from './model-mesh.js';
-import { palettes } from './material-colours.js';
+import { DEFAULT, paletteMenu } from './kit/palette.js';
+import { fingerDraws } from './kit/settings.js';
 
-const palette = palettes['ENDESGA 32'],
-  allCorners = [0, 1, 2, 3, 4, 5, 6, 7];
+const allCorners = [0, 1, 2, 3, 4, 5, 6, 7];
 const sessions = new WeakMap();
 export function modelDesk(main, doc, notice) {
+  let palette = doc.palette || DEFAULT;
   main.innerHTML =
-    '<div class="documentbar"><input id="name" aria-label="Model name" maxlength="80"><span id="state" class="badge"></span><button class="mm-undo">Undo</button><button class="mm-redo">Redo</button></div><div class="mm-tools"><button class="mm-add">+ Cube</button><label>Select <select class="mm-mode"><option>Object</option><option>Vertex</option><option>Edge</option><option>Face</option><option>Paint</option></select></label><label>Tool <select class="mm-tool"><option value="translate">Move</option><option value="rotate">Rotate</option><option value="scale">Scale</option></select></label><label>View <select class="mm-view"><option>Orbit</option><option>Top</option><option>Front</option><option>Side</option></select></label><button class="mm-pan" aria-pressed="false">Pan</button><button class="mm-minus" aria-label="Zoom out">−</button><button class="mm-plus" aria-label="Zoom in">+</button><button class="mm-fit">Frame model</button></div><div class="mm-layout"><div class="mm-stage"></div><section class="mm-side"><h3>Grid</h3><label>Subdivisions per metre<select class="mm-div"><option>1</option><option>10</option><option>16</option></select></label><label><input class="mm-snap" type="checkbox" checked> Snap movement</label><label>Rotation increment<select class="mm-angle"><option>5</option><option selected>15</option><option>45</option><option>90</option></select></label><label><input class="mm-finger" type="checkbox"> Finger edits</label><p class="mm-count"></p><p class="mm-selection"></p><button class="mm-clear">Deselect</button><button class="mm-delete">Delete cube</button><h3>UV layout</h3><canvas class="mm-uv" width="96" height="64" aria-label="Selected cube texture atlas"></canvas><div class="mm-swatches swatches"></div></section></div>';
+    '<div class="mm-tools"><button class="mm-add">+ Cube</button><label>Select <select class="mm-mode"><option>Object</option><option>Vertex</option><option>Edge</option><option>Face</option><option>Paint</option></select></label><label>Tool <select class="mm-tool"><option value="translate">Move</option><option value="rotate">Rotate</option><option value="scale">Scale</option></select></label><label>View <select class="mm-view"><option>Orbit</option><option>Top</option><option>Front</option><option>Side</option></select></label><button class="mm-pan" aria-pressed="false">Pan</button><button class="mm-minus" aria-label="Zoom out">−</button><button class="mm-plus" aria-label="Zoom in">+</button><button class="mm-fit">Frame model</button></div><div class="mm-layout"><div class="mm-stage"></div><section class="mm-side"><h3>Grid</h3><label>Subdivisions per metre<select class="mm-div"><option>1</option><option>10</option><option>16</option></select></label><label><input class="mm-snap" type="checkbox" checked> Snap movement</label><label>Rotation increment<select class="mm-angle"><option>5</option><option selected>15</option><option>45</option><option>90</option></select></label><p class="mm-count"></p><p class="mm-selection"></p><button class="mm-clear">Deselect</button><button class="mm-delete">Delete cube</button><h3>UV layout</h3><canvas class="mm-uv" width="96" height="64" aria-label="Selected cube texture atlas"></canvas><div class="mm-swatches swatches"></div></section></div>';
   const q = s => main.querySelector(s),
     stage = q('.mm-stage'),
     mode = q('.mm-mode'),
@@ -24,8 +25,7 @@ export function modelDesk(main, doc, notice) {
     view = q('.mm-view'),
     div = q('.mm-div'),
     snap = q('.mm-snap'),
-    angle = q('.mm-angle'),
-    finger = q('.mm-finger');
+    angle = q('.mm-angle');
   const renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
   const canvas = renderer.domElement;
   stage.append(canvas);
@@ -60,18 +60,9 @@ export function modelDesk(main, doc, notice) {
     minor;
   const history = sessions.get(doc) || { undo: [], redo: [] };
   sessions.set(doc, history);
-  const name = q('#name');
-  name.value = doc.name;
   function dirty() {
     doc.dirty = true;
-    q('#state').textContent = 'Unsaved';
   }
-  name.onchange = () => {
-    doc.name = name.value.trim() || doc.name;
-    name.value = doc.name;
-    dirty();
-  };
-  q('#state').textContent = doc.dirty ? 'Unsaved' : 'Saved';
   function remember(before) {
     history.undo.push(before);
     if (history.undo.length > 32) history.undo.shift();
@@ -79,10 +70,7 @@ export function modelDesk(main, doc, notice) {
     dirty();
     buttons();
   }
-  function buttons() {
-    q('.mm-undo').disabled = !history.undo.length;
-    q('.mm-redo').disabled = !history.redo.length;
-  }
+  function buttons() {} // the app bar reads canUndo and canRedo
   function draw() {
     renderer.render(scene, camera);
   }
@@ -241,10 +229,6 @@ export function modelDesk(main, doc, notice) {
     grids();
   };
   snap.onchange = angle.onchange = grids;
-  finger.checked = localStorage.fingerDraws === 'on';
-  finger.onchange = () => {
-    localStorage.fingerDraws = finger.checked ? 'on' : 'off';
-  };
   gizmo.addEventListener('change', draw);
   gizmo.addEventListener('mouseDown', () => {
     gizmoUsed = true;
@@ -378,8 +362,6 @@ export function modelDesk(main, doc, notice) {
     build();
     resetSelection();
   }
-  q('.mm-undo').onclick = () => restore(history.undo, history.redo);
-  q('.mm-redo').onclick = () => restore(history.redo, history.undo);
   function hit(e) {
     const r = canvas.getBoundingClientRect(),
       mouse = new T.Vector2(
@@ -442,26 +424,50 @@ export function modelDesk(main, doc, notice) {
     uv();
     draw();
   }
-  for (const [i, c] of palette.entries()) {
-    const b = document.createElement('button');
-    b.style.background = c;
-    b.ariaLabel = 'Paint ' + c;
-    b.classList.toggle('picked', i === colour);
-    b.onclick = () => {
-      colour = i;
-      for (const [j, item] of [...q('.mm-swatches').children].entries())
-        item.classList.toggle('picked', i === j);
-      mode.value = 'Paint';
-      pan = false;
-      nav();
-      resetSelection();
-    };
-    q('.mm-swatches').append(b);
+  function swatches() {
+    q('.mm-swatches').replaceChildren();
+    for (const [i, c] of palette.entries()) {
+      const b = document.createElement('button');
+      b.style.background = c;
+      b.ariaLabel = 'Paint ' + c;
+      b.classList.toggle('picked', i === colour);
+      b.onclick = () => {
+        colour = i;
+        for (const [j, item] of [...q('.mm-swatches').children].entries())
+          item.classList.toggle('picked', i === j);
+        mode.value = 'Paint';
+        pan = false;
+        nav();
+        resetSelection();
+      };
+      q('.mm-swatches').append(b);
+    }
   }
+  function choosePalette(next, indices) {
+    for (const part of doc.parts)
+      for (const id of Object.keys(part.pixels)) part.pixels[id] = indices[part.pixels[id]] ?? 0;
+    doc.palette = next;
+    palette = next;
+    colour = indices[colour] ?? 0;
+    // Earlier undo steps refer to the old colours.
+    history.undo.length = history.redo.length = 0;
+    dirty();
+    q('.mm-palette').replaceWith(menuFor(palette));
+    swatches();
+    build();
+    draw();
+  }
+  function menuFor(colours) {
+    const menu = paletteMenu(colours, choosePalette, { max: 32 });
+    menu.classList.add('mm-palette');
+    return menu;
+  }
+  q('.mm-swatches').before(menuFor(palette));
+  swatches();
   canvas.addEventListener(
     'pointerdown',
     e => {
-      if (e.pointerType === 'touch' && !finger.checked && !pan) {
+      if (e.pointerType === 'touch' && !fingerDraws() && !pan) {
         e.stopImmediatePropagation();
         return;
       }
@@ -480,7 +486,7 @@ export function modelDesk(main, doc, notice) {
   canvas.addEventListener(
     'pointermove',
     e => {
-      if (e.pointerType === 'touch' && !finger.checked && !pan) {
+      if (e.pointerType === 'touch' && !fingerDraws() && !pan) {
         e.stopImmediatePropagation();
         return;
       }
@@ -511,7 +517,7 @@ export function modelDesk(main, doc, notice) {
     canvas.addEventListener(
       event,
       e => {
-        if (e.pointerType === 'touch' && !finger.checked && !pan) e.stopImmediatePropagation();
+        if (e.pointerType === 'touch' && !fingerDraws() && !pan) e.stopImmediatePropagation();
       },
       true,
     );
@@ -530,6 +536,10 @@ export function modelDesk(main, doc, notice) {
   buttons();
   if (doc.parts.length) q('.mm-fit').click();
   return {
+    undo: () => restore(history.undo, history.redo),
+    redo: () => restore(history.redo, history.undo),
+    canUndo: () => history.undo.length > 0,
+    canRedo: () => history.redo.length > 0,
     close() {
       observer.disconnect();
       gizmo.detach();

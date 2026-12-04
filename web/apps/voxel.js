@@ -1,16 +1,27 @@
-import { voxelDesk, apple, scene } from '../voxel.js';
+import { voxelDesk, apple, scene, voxelSVG } from '../voxel.js';
+import { fitted, svgImage } from '../kit/thumbnail.js';
+import * as workspace from '../workspace.js';
 
 export default {
   kind: 'Voxel',
   blurb: 'Voxel modeller',
-  glyph: '▥',
+  icon: 'voxel',
+  accent: '#c2584f',
   exportLabel: 'VOX',
   sample: true,
   create(sample) {
     return { name: sample ? 'Orchard apple' : 'Untitled model', cubes: sample ? apple() : {} };
   },
+  // The palette picker lists workspace palettes.
+  prepare: () => workspace.loadKind('Palette'),
   mount(main, doc, ctx) {
-    return { export: voxelDesk(main, doc, ctx.notice) };
+    return voxelDesk(main, doc, ctx.notice);
+  },
+  async thumbnail(doc) {
+    return fitted(await svgImage(voxelSVG(doc.cubes, doc.palette)), {
+      background: '#252a2d',
+      margin: 4,
+    });
   },
   cover() {
     return (

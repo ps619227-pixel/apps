@@ -1,10 +1,12 @@
-import { cadDesk, samplePlan } from '../cad.js';
+import { cadDesk, samplePlan, planSVG } from '../cad.js';
+import { fitted, svgImage } from '../kit/thumbnail.js';
 import { coverContext } from './util.js';
 
 export default {
   kind: 'CAD',
   blurb: '2D drafting',
-  glyph: '∠',
+  icon: 'cad',
+  accent: '#4a8fa8',
   exportLabel: 'SVG',
   sample: true,
   create(sample) {
@@ -14,7 +16,11 @@ export default {
     };
   },
   mount(main, doc, ctx) {
-    return { export: cadDesk(main, doc, ctx.notice) };
+    return cadDesk(main, doc, ctx.notice, ctx.viewport);
+  },
+  async thumbnail(doc) {
+    const paper = await svgImage(planSVG(doc.shapes));
+    return fitted(paper, { background: '#fbfbf8', margin: 6 });
   },
   cover(canvas) {
     canvas.classList.add('cad-cover');

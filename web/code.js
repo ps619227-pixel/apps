@@ -36,7 +36,7 @@ const colours = HighlightStyle.define([
 ]);
 export function codeDesk(main, doc) {
   main.innerHTML =
-    '<div class="documentbar"><input id="name" aria-label="Script name" maxlength="80"><span id="state" class="badge"></span></div><div class="py-tools"><label>Text size <select class="py-size"><option>18</option><option>22</option><option>28</option><option>34</option><option>42</option></select></label><label>Structure <select class="py-mode"><option>Guides</option><option>Block</option><option>Off</option></select></label><button class="py-panel">Names</button><button class="py-run primary">Run ▶</button><button class="py-stop" disabled>Stop</button></div><div class="py-desk"><section class="py-editor" aria-label="Python editor"></section><section class="py-names" aria-label="Code reference"></section></div><details class="py-console"><summary>Console <span role="status"></span></summary><label>Input lines for next run<textarea rows="2" aria-label="Program input"></textarea></label><pre aria-label="Program output"></pre></details>';
+    '<div class="py-tools"><label>Text size <select class="py-size"><option>18</option><option>22</option><option>28</option><option>34</option><option>42</option></select></label><label>Structure <select class="py-mode"><option>Guides</option><option>Block</option><option>Off</option></select></label><button class="py-panel">Names</button><button class="py-run primary">Run ▶</button><button class="py-stop" disabled>Stop</button></div><div class="py-desk"><section class="py-editor" aria-label="Python editor"></section><section class="py-names" aria-label="Code reference"></section></div><details class="py-console"><summary>Console <span role="status"></span></summary><label>Input lines for next run<textarea rows="2" aria-label="Program input"></textarea></label><pre aria-label="Program output"></pre></details>';
   const q = s => main.querySelector(s),
     names = q('.py-names'),
     host = q('.py-editor'),
@@ -59,18 +59,8 @@ export function codeDesk(main, doc) {
   size.value = ['18', '22', '28', '34', '42'].includes(localStorage.codeFont)
     ? localStorage.codeFont
     : '28';
-  const state = q('#state'),
-    name = q('#name');
-  name.value = doc.name;
   const dirty = () => {
     doc.dirty = true;
-    state.textContent = 'Unsaved';
-  };
-  state.textContent = doc.dirty ? 'Unsaved' : 'Saved';
-  name.onchange = () => {
-    doc.name = name.value.trim() || doc.name;
-    name.value = doc.name;
-    dirty();
   };
   function paint(view) {
     const tree = syntaxTree(view.state),
@@ -300,8 +290,19 @@ export function codeDesk(main, doc) {
     }
   };
   stop.onclick = () => finish('Stopped');
-  return () => {
-    if (worker) finish('Stopped');
-    editor.destroy();
+  // The app bar's undo and redo use the editor's own history.
+  const historyCommand = key => {
+    historyKeymap.find(binding => binding.key === key)?.run(editor);
+    editor.focus();
+  };
+  return {
+    close() {
+      if (worker) finish('Stopped');
+      editor.destroy();
+    },
+    undo: () => historyCommand('Mod-z'),
+    redo: () => historyCommand('Mod-y'),
+    canUndo: () => true,
+    canRedo: () => true,
   };
 }

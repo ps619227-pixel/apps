@@ -69,31 +69,19 @@ export function renderMarkdown(source) {
 
 export function markdownDesk(main, doc, notice) {
   main.innerHTML =
-    '<div class="documentbar md-bar"><input id="name" aria-label="Document name" maxlength="80"><span id="state" class="badge"></span><label>View <select aria-label="Editor view"><option>Split</option><option>Write</option><option>Preview</option></select></label><button class="md-print">Print</button></div><div class="md-tools" role="toolbar" aria-label="Markdown formatting"><button>Heading</button><button>Bold</button><button>Line break</button><button>Quote</button><button>Code block</button><button>Image…</button><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden></div><div class="md-desk"><label class="md-write"><span>Markdown source</span><textarea spellcheck="false" aria-label="Markdown source" placeholder="Start writing in Markdown…"></textarea></label><section class="md-preview" aria-label="Rendered preview"><div>Preview</div><article class="md-paper"></article></section></div>';
+    '<div class="options md-bar"><label>View <select aria-label="Editor view"><option>Split</option><option>Write</option><option>Preview</option></select></label><button class="md-print">Print</button></div><div class="md-tools" role="toolbar" aria-label="Markdown formatting"><button>Heading</button><button>Bold</button><button>Line break</button><button>Quote</button><button>Code block</button><button>Image…</button><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden></div><div class="md-desk"><label class="md-write"><span>Markdown source</span><textarea spellcheck="false" aria-label="Markdown source" placeholder="Start writing in Markdown…"></textarea></label><section class="md-preview" aria-label="Rendered preview"><div>Preview</div><article class="md-paper"></article></section></div>';
   const q = s => main.querySelector(s),
     desk = q('.md-desk'),
     source = q('textarea'),
     paper = q('article'),
-    mode = q('select'),
-    name = q('#name');
+    mode = q('select');
   source.value = doc.source;
-  name.value = doc.name;
-  function saved() {
-    q('#state').textContent = doc.dirty ? 'Unsaved' : 'Saved';
-  }
   function refresh() {
     paper.innerHTML = renderMarkdown(doc.source);
   }
-  name.onchange = () => {
-    doc.name = name.value.trim() || doc.name;
-    name.value = doc.name;
-    doc.dirty = true;
-    saved();
-  };
   source.oninput = () => {
     doc.source = source.value;
     doc.dirty = true;
-    saved();
     refresh();
   };
   const toolbar = q('.md-tools'),
@@ -194,6 +182,16 @@ export function markdownDesk(main, doc, notice) {
     }
   });
   q('.md-print').onclick = () => window.print();
-  saved();
   refresh();
+  // The text box keeps its own undo history; the app bar buttons use it.
+  const command = name => {
+    source.focus();
+    document.execCommand(name);
+  };
+  return {
+    undo: () => command('undo'),
+    redo: () => command('redo'),
+    canUndo: () => true,
+    canRedo: () => true,
+  };
 }

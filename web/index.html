@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta name="theme-color" content="#272727" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -13,14 +13,23 @@
     <link rel="icon" href="icons/app-192.png" />
     <link rel="apple-touch-icon" href="icons/app-180.png" />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="kit/kit.css" />
     <link rel="stylesheet" href="markdown.css" />
   </head>
-  <body>
-    <header>
-      <button id="brand" class="brand"><span aria-hidden="true">▦</span> Fieldwork Studio</button>
-      <nav id="nav" aria-label="Apps"></nav>
-      <div id="actions"></div>
-      <button id="theme" title="Switch colour theme" aria-label="Switch colour theme">◐</button>
+  <body class="dark">
+    <header class="appbar">
+      <button id="home" class="icon-button" aria-label="Home" title="Home"></button>
+      <button
+        id="switcher"
+        class="switcher"
+        aria-haspopup="dialog"
+        title="Apps and files (⌘K)"
+      ></button>
+      <div id="document" class="document-title" hidden>
+        <input id="docname" aria-label="File name" maxlength="120" spellcheck="false" />
+        <span id="docstate" class="save-state" role="status"></span>
+      </div>
+      <div id="actions" class="appbar-actions"></div>
     </header>
     <main id="main"></main>
     <p role="status" id="msg"></p>

@@ -80,6 +80,16 @@ class WorkspaceApi(unittest.TestCase):
             self.assertEqual(self.post([bad])[0], 400, bad)
         self.assertEqual(self.listing(), [])
 
+    def test_voxel_models_may_bring_their_own_palette(self):
+        def voxel(**extra):
+            return {"id": str(uuid.uuid4()), "kind": "Voxel", "name": "Cube", "rev": 0,
+                    "cubes": {"0": 3}, **extra}
+        self.assertEqual(self.post([voxel()])[0], 200)
+        self.assertEqual(self.post([voxel(palette=["#000000", "#ffffff", "#ff0000", "#00ff00"])])[0], 200)
+        self.assertEqual(self.post([voxel(palette=["#000000", "#ffffff"])])[0], 400)  # colour 3 missing
+        self.assertEqual(self.post([voxel(palette=["red"] * 4)])[0], 400)
+        self.assertEqual(self.post([voxel(palette=["#000000"] * 33)])[0], 400)
+
     def test_map_needs_a_saved_sheet(self):
         sheet = pixel()
         tile_map = {"id": str(uuid.uuid4()), "kind": "Map", "name": "Level", "w": 2, "h": 1,
@@ -168,6 +178,28 @@ class WorkspaceApi(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/blobs", png, "image/png")[1]["hash"], first["hash"])
         self.assertEqual(self.call("GET", f"/api/blobs/{first['hash']}"), (200, png))
         self.assertEqual(self.call("POST", "/api/blobs", b"x", "text/html")[0], 415)
+
+
+    def test_thumbnails_are_listed_copied_and_removed(self):
+        doc = markdown("Sketch")
+        self.post([doc])
+        png = b"\x89PNG\r\n\x1a\nthumb"
+        path = f"/api/files/{doc['id']}/thumb"
+        self.assertEqual(self.call("GET", path)[0], 404)
+        status, saved = self.call("POST", path, png, "image/png")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.listing()[0]["thumb"], saved["thumb"])
+        self.assertEqual(self.call("GET", path), (200, png))
+        self.assertEqual(self.call("POST", path, b"<svg>", "image/svg+xml")[0], 415)
+        self.assertEqual(self.call("POST", path, b"x" * (server.MAX_THUMB + 1), "image/png")[0], 413)
+        unknown = "00000000-0000-4000-8000-000000000000"
+        self.assertEqual(self.call("POST", f"/api/files/{unknown}/thumb", png, "image/png")[0], 404)
+        copy = self.call("POST", f"/api/files/{doc['id']}/duplicate", {})[1]
+        self.assertIn("thumb", copy)
+        self.assertEqual(self.call("GET", f"/api/files/{copy['id']}/thumb"), (200, png))
+        self.call("DELETE", f"/api/files/{doc['id']}")
+        self.call("DELETE", f"/api/files/{doc['id']}?forever=1")
+        self.assertEqual(self.call("GET", path)[0], 404)
 
 
 class Upgrade(unittest.TestCase):
